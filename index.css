@@ -1,0 +1,445 @@
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --primary-color: #007AFF; /* Default System Blue */
+  --app-zoom: 1;
+}
+
+html, body {
+  overflow-x: hidden;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+#root {
+  zoom: var(--app-zoom, 1);
+  min-height: 100vh;
+  width: 100%;
+  overflow-x: hidden;
+}
+
+/* Global Transitions for Dark Mode */
+* {
+  transition-property: background-color, border-color, color, fill, stroke;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  transition-duration: 150ms;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol";
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Custom scrollbar for webkit */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.2);
+  border-radius: 10px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.3);
+}
+
+/* Dedicated styled visible scrollbar for Order Cart Basket */
+.custom-cart-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(0, 122, 255, 0.35) rgba(0, 0, 0, 0.04);
+}
+.custom-cart-scrollbar::-webkit-scrollbar {
+  width: 6px;
+}
+.custom-cart-scrollbar::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.04);
+  border-radius: 8px;
+}
+.custom-cart-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(0, 122, 255, 0.4);
+  border-radius: 8px;
+}
+.custom-cart-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 122, 255, 0.7);
+}
+.dark .custom-cart-scrollbar {
+  scrollbar-color: rgba(96, 165, 250, 0.4) rgba(255, 255, 255, 0.04);
+}
+.dark .custom-cart-scrollbar::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.04);
+}
+.dark .custom-cart-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(96, 165, 250, 0.4);
+}
+.dark .custom-cart-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(96, 165, 250, 0.7);
+}
+
+.ios-btn {
+  transition: all 0.2s cubic-bezier(0.25, 0.1, 0.25, 1);
+}
+.ios-btn:active {
+  transform: scale(0.96);
+  opacity: 0.9;
+}
+.glass-panel {
+  background: rgba(255, 255, 255, 0.7);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+
+/* Receipt Pattern for visual flare on screen */
+.receipt-paper {
+  background-color: #fff;
+  background-image: 
+    linear-gradient(90deg, transparent 50%, rgba(0,0,0,.05) 50%),
+    linear-gradient(0deg, transparent 0%, transparent 100%);
+  background-size: 4px 4px; 
+  box-shadow: 0 1px 3px rgba(0,0,0,0.1), 0 10px 20px rgba(0,0,0,0.1);
+}
+
+/* Utility class for dynamic primary background */
+.bg-primary {
+  background-color: var(--primary-color);
+}
+.text-primary {
+  color: var(--primary-color);
+}
+.border-primary {
+  border-color: var(--primary-color);
+}
+.ring-primary {
+  --tw-ring-color: var(--primary-color);
+}
+
+/* Holiday Animations */
+@keyframes float {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  50% { transform: translateY(-10px) rotate(5deg); }
+}
+
+.animate-float {
+  animation: float 4s ease-in-out infinite;
+}
+
+@keyframes snowfall {
+  0% { transform: translateY(-10px) translateX(0) rotate(0deg); opacity: 0; }
+  20% { opacity: 1; }
+  100% { transform: translateY(100vh) translateX(20px) rotate(360deg); opacity: 0; }
+}
+
+.snowflake {
+  animation: snowfall linear infinite;
+}
+
+@media print {
+  @page {
+    margin: 0;
+    size: auto;
+  }
+
+  body * {
+    visibility: hidden;
+  }
+  
+  /* Select specific print areas based on ID */
+  #receipt-print-area, #receipt-print-area *,
+  #sales-report-print-area, #sales-report-print-area *,
+  #inventory-print-area, #inventory-print-area *,
+  #performance-print-area, #performance-print-area *,
+  #expenses-print-area, #expenses-print-area *,
+  #profit-print-area, #profit-print-area *,
+  #barcode-print-area, #barcode-print-area *,
+  #return-print-area, #return-print-area *,
+  #returns-report-print-area, #returns-report-print-area *,
+  #purchase-orders-print-area, #purchase-orders-print-area *,
+  #suppliers-print-area, #suppliers-print-area *,
+  #agreement-print-area, #agreement-print-area * {
+    visibility: visible;
+  }
+
+  /* Positioning logic for print areas */
+  #receipt-print-area, #receipt-print-area.print-thermal {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 80mm; /* Standard Thermal Width */
+    margin: 0;
+    padding: 10px;
+    background: white;
+    color: black;
+    font-family: 'Courier New', Courier, monospace; /* Thermal printer look */
+  }
+
+  #receipt-print-area.print-a4 {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 210mm; /* Standard A4 Width */
+    min-height: 297mm;
+    margin: 0;
+    padding: 24px;
+    background: white;
+    color: black;
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+
+  #return-print-area {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 80mm; /* Standard Thermal Width */
+    padding: 15px;
+    background: white;
+    color: black;
+    font-family: 'Courier New', Courier, monospace;
+  }
+  
+  #sales-report-print-area, 
+  #inventory-print-area, 
+  #performance-print-area,
+  #expenses-print-area,
+  #profit-print-area,
+  #returns-report-print-area,
+  #purchase-orders-print-area,
+  #suppliers-print-area,
+  #agreement-print-area {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    background: white;
+    padding: 20px;
+  }
+
+  #barcode-print-area {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: 300px;
+    height: auto;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    background: white;
+  }
+  
+  .no-print {
+    display: none !important;
+  }
+}
+
+/* --- DARK MODE EXPLICIT CONVERSION RULES --- */
+html.dark, .dark {
+  color-scheme: dark;
+}
+
+/* 1. Background colors */
+.dark .bg-white {
+  background-color: #1e293b !important; /* bg-slate-800 */
+}
+.dark .bg-white\/70 {
+  background-color: rgba(30, 41, 59, 0.7) !important;
+}
+.dark .bg-white\/80 {
+  background-color: rgba(30, 41, 59, 0.8) !important;
+}
+.dark .bg-white\/90 {
+  background-color: rgba(30, 41, 59, 0.9) !important;
+}
+.dark .bg-gray-50, .dark .bg-slate-50, .dark .bg-\[\#F5F5F7\], .dark .bg-\[\#F4F4F9\], .dark .bg-gray-100, .dark .bg-slate-100 {
+  background-color: #0f172a !important; /* bg-slate-900 */
+}
+.dark .bg-gray-200, .dark .bg-slate-200 {
+  background-color: #334155 !important; /* bg-slate-700 */
+}
+.dark .hover\:bg-gray-50:hover, .dark .hover\:bg-gray-100:hover, .dark .hover\:bg-slate-100:hover, .dark .hover\:bg-slate-50:hover {
+  background-color: #1e293b !important;
+}
+.dark .hover\:bg-white:hover {
+  background-color: #334155 !important;
+}
+.dark .bg-\[\#E3E3E8\] {
+  background-color: #1e293b !important;
+}
+.dark .focus\:bg-white:focus {
+  background-color: #0f172a !important;
+}
+.dark .glass-panel {
+  background: rgba(30, 41, 59, 0.75) !important;
+}
+
+/* 2. Form fields: inputs, selects, textareas */
+.dark input, .dark select, .dark textarea {
+  background-color: #0f172a !important;
+  color: #f8fafc !important;
+  border-color: #334155 !important;
+}
+.dark input:focus, .dark select:focus, .dark textarea:focus {
+  border-color: #3b82f6 !important;
+  background-color: #0f172a !important;
+}
+.dark input::placeholder, .dark textarea::placeholder {
+  color: #64748b !important;
+}
+.dark select option {
+  background-color: #1e293b !important;
+  color: #ffffff !important;
+}
+
+/* 3. Text colors */
+.dark .text-gray-900, .dark .text-slate-900, .dark .text-black, .dark .text-gray-850, .dark .text-slate-850 {
+  color: #f8fafc !important; /* text-slate-50 */
+}
+.dark .text-gray-800, .dark .text-slate-800, .dark .text-gray-750, .dark .text-slate-750 {
+  color: #f1f5f9 !important; /* text-slate-100 */
+}
+.dark .text-gray-700, .dark .text-slate-700 {
+  color: #cbd5e1 !important; /* text-slate-300 */
+}
+.dark .text-gray-600, .dark .text-slate-600, .dark .text-gray-500, .dark .text-slate-500 {
+  color: #94a3b8 !important; /* text-slate-400 */
+}
+.dark .text-gray-400, .dark .text-slate-400 {
+  color: #64748b !important; /* text-slate-505 */
+}
+
+/* 4. Border colors */
+.dark .border-gray-100, .dark .border-gray-200, .dark .border-slate-200, .dark .border-slate-100, .dark .border-gray-300\/60, .dark .border-gray-200\/50, .dark .border-gray-200\/60 {
+  border-color: #334155 !important; /* border-slate-700 */
+}
+
+/* 5. Custom badges background correction */
+.dark .bg-blue-50 {
+  background-color: rgba(59, 130, 246, 0.15) !important;
+}
+.dark .text-blue-600, .dark .text-blue-700 {
+  color: #60a5fa !important;
+}
+.dark .bg-green-50, .dark .bg-emerald-50 {
+  background-color: rgba(16, 185, 129, 0.15) !important;
+}
+.dark .text-green-600, .dark .text-green-700, .dark .text-emerald-600, .dark .text-emerald-700 {
+  color: #34d399 !important;
+}
+.dark .bg-red-50 {
+  background-color: rgba(239, 68, 68, 0.15) !important;
+}
+.dark .text-red-600, .dark .text-red-700 {
+  color: #f87171 !important;
+}
+.dark .bg-teal-50 {
+  background-color: rgba(20, 184, 166, 0.15) !important;
+}
+.dark .text-teal-600, .dark .text-teal-700 {
+  color: #2dd4bf !important;
+}
+.dark .bg-orange-50, .dark .bg-amber-50 {
+  background-color: rgba(245, 158, 11, 0.15) !important;
+}
+.dark .text-orange-600, .dark .text-orange-700, .dark .text-amber-600, .dark .text-amber-700 {
+  color: #fb923c !important;
+}
+.dark .bg-purple-50 {
+  background-color: rgba(139, 92, 246, 0.15) !important;
+}
+.dark .text-purple-600, .dark .text-purple-700 {
+  color: #c084fc !important;
+}
+
+/* 6. Receipt rendering overrides */
+.dark .receipt-paper {
+  background-color: #1e293b !important;
+  color: #f8fafc !important;
+  box-shadow: 0 4px 20px rgba(0,0,0,0.3) !important;
+}
+.dark .receipt-paper * {
+  color: #f8fafc !important;
+}
+
+/* 7. Scrollbars update for dark theme */
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.2);
+}
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.3);
+}
+
+/* 8. Extra table elements */
+.dark tr.hover\:bg-gray-50\/50:hover, .dark tr.hover\:bg-gray-50:hover, .dark tr.hover\:bg-slate-50\/50:hover {
+  background-color: rgba(255, 255, 255, 0.02) !important;
+}
+.dark table th {
+  color: #f8fafc !important;
+  border-bottom-color: #334155 !important;
+}
+
+/* --- THEAD AND TABLE HEADER LEGIBILITY IMPROVEMENTS --- */
+thead, 
+thead th,
+thead tr,
+table th {
+  background-color: #e2e8f0 !important; /* bg-slate-200 */
+  color: #0f172a !important; /* text-slate-900 */
+}
+
+thead * {
+  color: #0f172a !important;
+}
+
+.dark thead,
+.dark thead th,
+.dark thead tr,
+.dark table th {
+  background-color: #1e293b !important; /* bg-slate-800 */
+  color: #f8fafc !important; /* text-slate-50 */
+}
+
+.dark thead * {
+  color: #f8fafc !important;
+}
+
+/* =========================================================================
+   ADAPTIVE SCREEN SCALING (12", 14", 15.6", 22", 25"+ Monitors)
+   ========================================================================= */
+
+/* Compact laptop screens (12" - 14", height <= 800px or width <= 1366px) */
+@media screen and (max-height: 800px) {
+  .pos-header-compact {
+    padding-top: 0.5rem !important;
+    padding-bottom: 0.5rem !important;
+    margin-bottom: 0.5rem !important;
+  }
+  .pos-search-compact {
+    margin-bottom: 0.5rem !important;
+  }
+  .pos-grid-compact {
+    gap: 0.625rem !important;
+  }
+}
+
+/* Very wide monitors (22" - 25"+, width >= 1920px) */
+@media screen and (min-width: 1920px) {
+  .widescreen-spacious {
+    max-width: 100% !important;
+  }
+  .pos-cart-widescreen {
+    min-width: 360px !important;
+  }
+}
+
+/* Prevent accidental horizontal overflow on smaller screens */
+html, body {
+  overflow-x: hidden;
+  max-width: 100vw;
+}
+

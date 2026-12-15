@@ -1,0 +1,264 @@
+{
+  "users": [
+    {
+      "id": "1",
+      "username": "admin",
+      "name": "Admin User",
+      "role": "ADMIN",
+      "permissions": [
+        "view_dashboard",
+        "manage_inventory",
+        "process_sale",
+        "view_reports",
+        "manage_customers",
+        "manage_users",
+        "view_performance",
+        "manage_settings",
+        "manage_expenses",
+        "view_profit",
+        "view_logs",
+        "manage_returns",
+        "manage_suppliers",
+        "manage_purchase_orders",
+        "manage_return_purchase_orders",
+        "view_stock_lifecycle",
+        "manage_payroll",
+        "manage_attendance",
+        "manage_stock_adjustment",
+        "manage_batches",
+        "manage_carwash"
+      ],
+      "password": "password",
+      "requiresPasswordChange": false
+    },
+    {
+      "id": "2",
+      "username": "staff",
+      "name": "John Doe",
+      "role": "CASHIER",
+      "permissions": [
+        "process_sale",
+        "manage_customers"
+      ],
+      "password": "password",
+      "requiresPasswordChange": true
+    },
+    {
+      "id": "3",
+      "username": "washer1",
+      "name": "Car Washer 1",
+      "role": "CAR_WASH_STAFF",
+      "permissions": [
+        "process_sale"
+      ],
+      "password": "password",
+      "requiresPasswordChange": true
+    },
+    {
+      "id": "99",
+      "username": "vendor",
+      "name": "System Vendor",
+      "role": "VENDOR",
+      "permissions": [
+        "manage_vendor"
+      ],
+      "password": "vendor_access",
+      "requiresPasswordChange": false
+    }
+  ],
+  "products": [],
+  "categories": [],
+  "units": [],
+  "sales": [],
+  "customers": [],
+  "expenses": [],
+  "expenseCategories": [
+    {
+      "id": "ec1",
+      "name": "Rent"
+    },
+    {
+      "id": "ec2",
+      "name": "Utilities"
+    },
+    {
+      "id": "ec3",
+      "name": "Salary"
+    },
+    {
+      "id": "ec4",
+      "name": "Maintenance"
+    },
+    {
+      "id": "ec5",
+      "name": "Marketing"
+    },
+    {
+      "id": "ec6",
+      "name": "Inventory"
+    },
+    {
+      "id": "ec7",
+      "name": "Other"
+    }
+  ],
+  "logs": [
+    {
+      "id": "yftfhofi4",
+      "timestamp": "2026-11-11T09:13:03.093Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "ATTENDANCE",
+      "description": "Signed In: Admin User at 12:13:03 PM"
+    }
+  ],
+  "returns": [],
+  "suppliers": [],
+  "purchaseOrders": [],
+  "returnPurchaseOrders": [],
+  "settings": {
+    "storeName": "Mlimani Car Wash",
+    "storeEmail": "said@mlimanicarwash.com",
+    "storePhone": "0712345678",
+    "storeAddress": "Tanzania",
+    "tinNumber": "",
+    "accentColor": "#007AFF",
+    "language": "en",
+    "darkMode": false,
+    "logoUrl": "",
+    "useUtc": false,
+    "businessType": "RETAIL",
+    "prescriptionMode": "WARNING",
+    "holidayTheme": false,
+    "gridMenuMode": false,
+    "enableMainMenu": true,
+    "autoBackupInterval": 0,
+    "invoiceFormat": "THERMAL",
+    "smsConfig": {
+      "provider": "Twilio",
+      "apiKey": "",
+      "senderId": "",
+      "enabled": false,
+      "method": "API"
+    },
+    "emailConfig": {
+      "enabled": false,
+      "provider": "SMTP",
+      "host": "smtp.gmail.com",
+      "port": "587",
+      "user": "",
+      "password": "",
+      "fromEmail": "",
+      "fromName": "Nexus POS",
+      "serviceId": "",
+      "templateId": "",
+      "publicKey": ""
+    },
+    "automatedReport": {
+      "enabled": false,
+      "interval": "24h",
+      "recipient": "",
+      "reportType": "SALES",
+      "lastSent": "2026-06-02T13:28:40.046Z"
+    },
+    "automatedBackup": {
+      "enabled": false,
+      "interval": "24h",
+      "recipient": "",
+      "lastSent": "2026-06-02T13:28:40.047Z"
+    },
+    "license": {
+      "type": "PRO",
+      "startDate": "2026-11-11T05:41:33.230Z",
+      "trialDurationDays": 44,
+      "licenseKey": "DALI-PRO-DALI_NEXUS_1794389854989_63"
+    },
+    "subscription": {
+      "plan": "MONTHLY",
+      "status": "ACTIVE",
+      "startDate": "2026-11-11T05:41:33.230Z",
+      "expiryDate": "2026-12-25T05:41:33.230Z",
+      "trialDurationDays": 30,
+      "monthlyFeeTZS": 30000,
+      "annualFeeTZS": 280000,
+      "customerPhone": "255754123456",
+      "customerEmail": "said@mlimanicarwash.com",
+      "businessName": "Mlimani Car Wash",
+      "autoRenew": true,
+      "lastPaymentDate": "2026-11-11T09:37:39.308Z",
+      "lastPaymentReference": "DALI_NEXUS_1794389854989_63",
+      "lastPaymentAmount": 30000,
+      "lastPaymentProvider": "DALIPAY",
+      "licenseKey": "DALI-PRO-DALI_NEXUS_1794389854989_63"
+    },
+    "daliPayConfig": {
+      "enabled": true,
+      "environment": "sandbox",
+      "apiKey": "",
+      "merchantId": "MCH_NEXUS_VENDOR_101",
+      "secretKey": "",
+      "webhookSecret": "",
+      "currency": "TZS",
+      "apiUrl": "https://api.dalipay.co.tz/api/v1",
+      "vendorPayoutPhone": "255754000000",
+      "vendorEmail": "vendor@nexuspos.co.tz"
+    },
+    "demoActive": {
+      "RETAIL": false,
+      "RESTAURANT": false,
+      "PHARMACY": false,
+      "STATIONERY": false,
+      "MICROFINANCE": false,
+      "CAR_WASH": true
+    },
+    "mobilePaymentChannels": [
+      "Mpesa",
+      "Tigopesa",
+      "Halopesa",
+      "AirtelMoney"
+    ],
+    "cardPaymentProviders": [
+      "NMB",
+      "CRDB",
+      "NBC"
+    ],
+    "enableLoanPenalty": false,
+    "loanPenaltyRate": 5,
+    "loanReminderDaysThreshold": 5,
+    "loanCapital": 10000000,
+    "carWashDefaultCommissionRate": 20,
+    "carWashBaysCount": 4,
+    "carWashBays": [
+      "Bay 1",
+      "Bay 2",
+      "Bay 3",
+      "Bay 4"
+    ],
+    "carWashRequirePlateNumber": true,
+    "carWashVehicleTypes": [
+      "SALOON",
+      "SUV",
+      "BODABODA",
+      "BAJAJ",
+      "MINIBUS",
+      "TRUCK"
+    ],
+    "screenPreset": "15inch",
+    "screenScale": "auto",
+    "displayDensity": "standard"
+  },
+  "employees": [],
+  "payrollRecords": [],
+  "attendanceRecords": [
+    {
+      "id": "o4inzwepg",
+      "userId": "1",
+      "employeeName": "Admin User",
+      "date": "2026-11-11",
+      "signInTime": "2026-11-11T09:13:03.093Z",
+      "status": "PRESENT"
+    }
+  ],
+  "customerComplaints": [],
+  "stockAdjustments": []
+}

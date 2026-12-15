@@ -1,0 +1,475 @@
+
+import React, { useState, useEffect, useRef, useCallback, Suspense } from 'react';
+import { StoreProvider, useStore } from './context/StoreContext';
+import Login from './pages/Login';
+import Sidebar from './components/Sidebar';
+import POS from './pages/POS';
+import MainMenu from './pages/MainMenu';
+import { AttendanceRecord } from './types';
+import LowStockPopup from './components/LowStockPopup';
+import LicenseGate from './components/LicenseGate';
+import ErrorBoundary from './components/ErrorBoundary';
+import { Menu } from 'lucide-react';
+import { Header } from './components/Header';
+import { lazyWithRetry, consumeRestoredPage } from './utils/lazyWithRetry';
+import { getEffectiveBusinessType, isModuleAllowedForBusinessType } from './utils/businessModules';
+
+// Code-split / Lazy-load secondary pages with automatic retry & stale-chunk recovery
+const Dashboard = lazyWithRetry(() => import('./pages/Dashboard'), 'dashboard');
+const Inventory = lazyWithRetry(() => import('./pages/Inventory'), 'inventory');
+const Sales = lazyWithRetry(() => import('./pages/Sales'), 'sales');
+const Customers = lazyWithRetry(() => import('./pages/Customers'), 'customers');
+const UserManagement = lazyWithRetry(() => import('./pages/UserManagement'), 'users');
+const Performance = lazyWithRetry(() => import('./pages/Performance'), 'performance');
+const SettingsPage = lazyWithRetry(() => import('./pages/SettingsPage'), 'settings');
+const Expenses = lazyWithRetry(() => import('./pages/Expenses'), 'expenses');
+const Profit = lazyWithRetry(() => import('./pages/Profit'), 'profit');
+const ActivityLogs = lazyWithRetry(() => import('./pages/ActivityLogs'), 'logs');
+const Returns = lazyWithRetry(() => import('./pages/Returns'), 'returns');
+const ReturnPurchaseOrders = lazyWithRetry(() => import('./pages/ReturnPurchaseOrders'), 'return-purchase-orders');
+const Suppliers = lazyWithRetry(() => import('./pages/Suppliers'), 'suppliers');
+const PurchaseOrders = lazyWithRetry(() => import('./pages/PurchaseOrders'), 'purchase-orders');
+const VendorPortal = lazyWithRetry(() => import('./pages/VendorPortal'), 'vendor');
+const EmailReports = lazyWithRetry(() => import('./pages/EmailReports'), 'email-reports');
+const InventoryLifecycle = lazyWithRetry(() => import('./pages/InventoryLifecycle'), 'stock-lifecycle');
+const StockAdjustmentPage = lazyWithRetry(() => import('./pages/StockAdjustment'), 'stock-adjustment');
+const BatchControl = lazyWithRetry(() => import('./pages/BatchControl'), 'batches');
+const Kitchen = lazyWithRetry(() => import('./pages/Kitchen'), 'kitchen');
+const PendingBills = lazyWithRetry(() => import('./pages/PendingBills'), 'pending-bills');
+const Debts = lazyWithRetry(() => import('./pages/Debts'), 'debts');
+const Payroll = lazyWithRetry(() => import('./pages/Payroll'), 'payroll');
+const Attendance = lazyWithRetry(() => import('./pages/Attendance'), 'attendance');
+const Branches = lazyWithRetry(() => import('./pages/Branches'), 'branches');
+import { NexusLanding } from './pages/NexusLanding';
+import { BranchModal } from './components/BranchModal';
+import { SubscriptionPaymentModal } from './components/SubscriptionPaymentModal';
+
+const AppContent: React.FC = () => {
+  const { 
+    user, logout, settings, showAlert, isLoading, attendanceRecords, addAttendanceRecord,
+    isBranchModalOpen, closeBranchModal,
+    isSubscriptionModalOpen, closeSubscriptionModal
+  } = useStore();
+  
+  const getInitialPage = useCallback(() => {
+      if (user?.role === 'VENDOR' || user?.username === 'vendor') return 'vendor';
+      return 'home';
+  }, [user]);
+
+  const restoredPageRef = useRef<string | null>(consumeRestoredPage());
+  const [activePage, setActivePage] = useState(() => restoredPageRef.current || 'home');
+  const [viewMode, setViewMode] = useState<'LANDING' | 'APP'>(() => (restoredPageRef.current ? 'APP' : 'LANDING'));
+  const [loginInitialMode, setLoginInitialMode] = useState<'LOGIN' | 'REGISTER'>('LOGIN');
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isMobileOpen, setIsMobileOpen] = useState(false);
+  const [dismissedSignIn, setDismissedSignIn] = useState(false);
+
+  // Dynamic Screen Scaling & Auto-Fit Engine (Calibrated to 15.6" Reference Screen)
+  useEffect(() => {
+    const calculateAndApplyZoom = () => {
+      let zoomValue = 1;
+
+      // 1. Manual percentage scale override
+      if (settings?.screenScale && settings.screenScale !== 'auto') {
+        const parsed = parseFloat(settings.screenScale.replace('%', ''));
+        if (!isNaN(parsed) && parsed > 0) {
+          zoomValue = parsed / 100;
+        }
+      } 
+      // 2. Specific device inch presets
+      else if (settings?.screenPreset && settings.screenPreset !== 'auto') {
+        switch (settings.screenPreset) {
+          case '12inch':
+            zoomValue = 0.83; // 12"-13" laptop compact
+            break;
+          case '14inch':
+            zoomValue = 0.89; // 14" laptop (1366x768 -> fits 1536px virtual width)
+            break;
+          case '15inch':
+            zoomValue = 1.0; // 15.6" laptop standard reference
+            break;
+          case '22inch':
+            zoomValue = 1.15; // 21.5" - 24" desktop monitor
+            break;
+          case '25inch':
+            zoomValue = 1.25; // 25"+ large widescreen
+            break;
+          default:
+            zoomValue = 1.0;
+        }
+      } 
+      // 3. Smart Auto-Fit: Perfectly replicates the 15.6" laptop layout across all different screen sizes
+      else if (typeof window !== 'undefined') {
+        const w = window.innerWidth;
+        const h = window.innerHeight;
+
+        // Baseline standard: 15.6" laptop screen viewport (1536px width x 800px height)
+        const BASE_WIDTH = 1536;
+        const BASE_HEIGHT = 800;
+
+        if (w < 768) {
+          // Mobile phones use standard mobile responsive drawer layout
+          zoomValue = 1.0;
+        } else {
+          // Calculate proportional scale to render exact 15.6" view
+          const widthRatio = w / BASE_WIDTH;
+          const heightRatio = h / BASE_HEIGHT;
+
+          // For computer screens, fit width so all columns, tables, POS cart, and cards match 15.6"
+          let calculatedZoom = widthRatio;
+
+          // If the browser window is vertically constrained (e.g. 1366x768 with browser tabs and taskbar):
+          if (heightRatio < widthRatio) {
+            // Balance width and height (weight 70% width, 30% height) to prevent vertical clipping
+            calculatedZoom = (widthRatio * 0.70) + (heightRatio * 0.30);
+          }
+
+          // Specific fine-tuning for standard commercial display resolutions:
+          if (w >= 1440 && w <= 1650 && h >= 700) {
+            // Native 15.6" display (1536x864 or 1080p scaled) -> 100% exact baseline
+            calculatedZoom = 1.0;
+          } else if (w >= 1340 && w < 1440) {
+            // Standard 14" laptop (1366x768) -> exactly fits 1536px width
+            calculatedZoom = 0.89;
+          } else if (w >= 1200 && w < 1340) {
+            // Compact 12.5" - 13.3" laptop / tablet (1280x800)
+            calculatedZoom = 0.83;
+          } else if (w >= 1024 && w < 1200) {
+            // POS terminal / small screen (1024x768)
+            calculatedZoom = 0.76;
+          } else if (w >= 1850 && w <= 2000) {
+            // 21.5" - 24" 1080p desktop monitor at 100% DPI
+            calculatedZoom = 1.15;
+          } else if (w >= 2400) {
+            // 27"+ 2K / 4K widescreen monitor
+            calculatedZoom = 1.25;
+          }
+
+          // Safe clamping between 72% and 130% for optimal ergonomics and crisp legibility
+          zoomValue = Math.min(1.30, Math.max(0.72, Math.round(calculatedZoom * 100) / 100));
+        }
+      }
+
+      document.documentElement.style.setProperty('--app-zoom', String(zoomValue));
+      const rootEl = document.getElementById('root');
+      if (rootEl) {
+        (rootEl.style as any).zoom = String(zoomValue);
+      }
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('app-zoom-changed', {
+          detail: { zoom: zoomValue, width: window.innerWidth, height: window.innerHeight }
+        }));
+      }
+    };
+
+    calculateAndApplyZoom();
+    window.addEventListener('resize', calculateAndApplyZoom);
+    return () => window.removeEventListener('resize', calculateAndApplyZoom);
+  }, [settings?.screenPreset, settings?.screenScale]);
+
+  // Initial responsive check for sidebar: only collapse by default on actual tablets/narrow screens (< 1024px)
+  useEffect(() => {
+    if (window.innerWidth < 1024) {
+      setIsSidebarCollapsed(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isLoading && user) {
+      if (restoredPageRef.current) {
+        setActivePage(restoredPageRef.current);
+        restoredPageRef.current = null;
+      } else {
+        setActivePage(getInitialPage());
+      }
+    }
+  }, [isLoading, user, getInitialPage]);
+
+  useEffect(() => {
+    const handleNav = (e: any) => {
+      if (e?.detail) setActivePage(e.detail);
+    };
+    window.addEventListener('navigate-to', handleNav);
+    return () => window.removeEventListener('navigate-to', handleNav);
+  }, []);
+
+  useEffect(() => {
+    if (settings?.darkMode) {
+      document.documentElement.classList.add('dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+    }
+  }, [settings?.darkMode]);
+
+  useEffect(() => {
+      if (!settings?.enableMainMenu && activePage === 'home') {
+          setActivePage(user?.permissions.includes('view_dashboard') ? 'dashboard' : 'pos');
+      }
+  }, [settings?.enableMainMenu, activePage, user]);
+
+  const effectiveBusinessType = getEffectiveBusinessType(user, settings);
+  const isVendorAccount = user?.role === 'VENDOR' || user?.username === 'vendor';
+
+  useEffect(() => {
+    if (user && !isModuleAllowedForBusinessType(activePage, effectiveBusinessType, isVendorAccount)) {
+      if (isVendorAccount) {
+        setActivePage('vendor');
+      } else {
+        setActivePage(settings?.enableMainMenu ? 'home' : (user.permissions.includes('process_sale') ? 'pos' : 'dashboard'));
+      }
+    }
+  }, [effectiveBusinessType, isVendorAccount, activePage, user, settings?.enableMainMenu]);
+
+  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastActivityRef = useRef<number>(Date.now());
+  const SESSION_TIMEOUT_MS = 3 * 60 * 1000; 
+
+  const handleLogout = useCallback(() => {
+      if (user) {
+          logout(true);
+          showAlert(
+              settings?.language === 'sw' ? 'Kipindi Kimeisha' : 'Session Expired',
+              settings?.language === 'sw'
+                  ? 'Kipindi kimeisha kwa kutofanya kazi kwa muda mrefu.'
+                  : 'Session expired due to inactivity.'
+          );
+      }
+  }, [user, logout, settings?.language, showAlert]);
+
+  useEffect(() => {
+      if (!user) return;
+      const resetTimeout = () => {
+          const now = Date.now();
+          if (now - lastActivityRef.current > 1000) {
+              lastActivityRef.current = now;
+              if (timeoutRef.current) clearTimeout(timeoutRef.current);
+              timeoutRef.current = setTimeout(handleLogout, SESSION_TIMEOUT_MS);
+          }
+      };
+      const events = ['mousedown', 'mousemove', 'keydown', 'scroll', 'touchstart', 'click'];
+      events.forEach(event => window.addEventListener(event, resetTimeout));
+      resetTimeout();
+      return () => {
+          if (timeoutRef.current) clearTimeout(timeoutRef.current);
+          events.forEach(event => window.removeEventListener(event, resetTimeout));
+      };
+  }, [user, handleLogout]);
+
+  // Handle system loading state gracefully after all hook definitions
+  if (isLoading) {
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col items-center justify-center p-4">
+        <div className="flex flex-col items-center space-y-4">
+          <div className="w-12 h-12 border-4 border-[#007AFF] border-t-transparent rounded-full animate-spin"></div>
+          <p className="text-sm font-semibold tracking-wide text-gray-600 dark:text-gray-300">
+            {settings?.language === 'sw' ? 'Mpakizo wa Mfumo...' : 'System Loading...'}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (viewMode === 'LANDING') {
+    return (
+      <NexusLanding
+        onGoToPOS={() => { setLoginInitialMode('LOGIN'); setViewMode('APP'); }}
+        onGoToRegister={() => { setLoginInitialMode('REGISTER'); setViewMode('APP'); }}
+        isUserLoggedIn={!!user}
+      />
+    );
+  }
+
+  if (!user) {
+    return <Login onBackToLanding={() => setViewMode('LANDING')} initialMode={loginInitialMode} />;
+  }
+
+  const renderPage = () => {
+    const defaultFallback = isVendorAccount ? <VendorPortal /> : <MainMenu setActivePage={setActivePage} />;
+
+    if (!isModuleAllowedForBusinessType(activePage, effectiveBusinessType, isVendorAccount)) {
+      return defaultFallback;
+    }
+
+    switch (activePage) {
+      case 'landing': return <NexusLanding onGoToPOS={() => setActivePage('pos')} isUserLoggedIn={true} />;
+      case 'home': return <MainMenu setActivePage={setActivePage} />;
+      case 'dashboard': return user.permissions.includes('view_dashboard') ? <Dashboard /> : defaultFallback;
+      case 'performance': return user.permissions.includes('view_performance') ? <Performance /> : defaultFallback;
+      case 'profit': return user.permissions.includes('view_profit') ? <Profit /> : defaultFallback;
+      case 'inventory': return user.permissions.includes('manage_inventory') ? <Inventory /> : defaultFallback;
+      case 'batches': return user.permissions.includes('manage_batches') ? <BatchControl /> : defaultFallback;
+      case 'stock-lifecycle': return user.permissions.includes('view_stock_lifecycle') ? <InventoryLifecycle /> : defaultFallback;
+      case 'stock-adjustment': return user.permissions.includes('manage_stock_adjustment') ? <StockAdjustmentPage /> : defaultFallback;
+      case 'suppliers': return user.permissions.includes('manage_suppliers') ? <Suppliers /> : defaultFallback;
+      case 'purchase-orders': return user.permissions.includes('manage_purchase_orders') ? <PurchaseOrders /> : defaultFallback;
+      case 'returns': return user.permissions.includes('manage_returns') ? <Returns /> : defaultFallback;
+      case 'return-purchase-orders': return user.permissions.includes('manage_return_purchase_orders') ? <ReturnPurchaseOrders /> : defaultFallback;
+      case 'expenses': return user.permissions.includes('manage_expenses') ? <Expenses /> : defaultFallback;
+      case 'kitchen': return user.permissions.includes('manage_kitchen') ? <Kitchen /> : defaultFallback;
+      case 'pending-bills': return (user.permissions.includes('process_sale') || user.permissions.includes('view_reports')) ? <PendingBills /> : defaultFallback;
+      case 'debts': return user.permissions.includes('view_reports') ? <Debts /> : defaultFallback;
+      case 'pos': return user.permissions.includes('process_sale') ? <POS /> : defaultFallback;
+      case 'sales': return user.permissions.includes('view_reports') ? <Sales /> : defaultFallback;
+      case 'email-reports': return user.permissions.includes('view_reports') ? <EmailReports /> : defaultFallback;
+      case 'customers': return user.permissions.includes('manage_customers') ? <Customers /> : defaultFallback;
+      case 'logs': return user.permissions.includes('view_logs') ? <ActivityLogs /> : defaultFallback;
+      case 'users': return user.permissions.includes('manage_users') ? <UserManagement /> : defaultFallback;
+      case 'payroll': return (user.permissions.includes('manage_payroll') || user.permissions.includes('manage_users')) ? <Payroll /> : defaultFallback;
+      case 'attendance': return (user.permissions.includes('manage_attendance') || user.permissions.includes('manage_users') || user.permissions.includes('view_reports')) ? <Attendance /> : defaultFallback;
+      case 'branches': return user.permissions.includes('manage_settings') ? <Branches /> : defaultFallback;
+      case 'settings': return user.permissions.includes('manage_settings') ? <SettingsPage /> : defaultFallback;
+      case 'vendor': return (user.role === 'VENDOR' || user.username === 'vendor') ? <VendorPortal /> : defaultFallback;
+      default:
+        return defaultFallback;
+    }
+  };
+
+  return (
+    <LicenseGate>
+      <div className="min-h-screen bg-[#F5F5F7] dark:bg-slate-950 transition-colors duration-300 relative">
+        <LowStockPopup />
+        <div className="lg:hidden fixed top-0 left-0 right-0 h-16 bg-[#0F172A] dark:bg-black z-40 flex items-center px-4 justify-between shadow-md">
+            <div className="flex items-center space-x-3">
+                <button onClick={() => setIsMobileOpen(true)} className="text-white p-1 hover:bg-white/10 rounded-lg transition-colors"><Menu className="w-6 h-6" /></button>
+                <span className="text-white font-bold text-lg tracking-tight">
+                  {isVendorAccount ? 'NEXUS POS' : (user?.businessName || settings.storeName || 'Nexus POS')}
+                </span>
+            </div>
+            <div className="flex items-center space-x-2">
+                <button
+                    onClick={() => setViewMode('LANDING')}
+                    className="text-xs bg-blue-600/80 hover:bg-blue-600 text-white font-bold px-2.5 py-1 rounded-lg transition-colors"
+                >
+                    {settings?.language === 'sw' ? 'Tovuti' : 'Home'}
+                </button>
+                {user.profileImage ? (
+                    <img src={user.profileImage} alt={user.name} className="w-8 h-8 rounded-full object-cover border border-blue-500 shadow-sm" />
+                ) : (
+                    <div className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center text-white font-bold text-xs shadow-sm">{user.name.charAt(0).toUpperCase()}</div>
+                )}
+            </div>
+        </div>
+        {isMobileOpen && <div className="fixed inset-0 bg-black/50 z-40 lg:hidden backdrop-blur-sm transition-opacity" onClick={() => setIsMobileOpen(false)} />}
+        <Sidebar activePage={activePage} setActivePage={setActivePage} isCollapsed={isSidebarCollapsed} toggleCollapse={() => setIsSidebarCollapsed(!isSidebarCollapsed)} isMobileOpen={isMobileOpen} closeMobileMenu={() => setIsMobileOpen(false)} />
+        <div className={`transition-all duration-300 pt-16 lg:pt-0 ${isSidebarCollapsed ? 'lg:ml-20' : 'lg:ml-64 xl:ml-72'} h-screen max-h-screen flex flex-col overflow-hidden`}>
+          <div className="hidden lg:block shrink-0">
+            <Header activePage={activePage} onGoToLanding={() => setViewMode('LANDING')} />
+          </div>
+          <div className="flex-1 p-1 sm:p-1.5 lg:p-2 min-h-0 overflow-hidden flex flex-col">
+            <div 
+              className="h-full w-full rounded-xl sm:rounded-2xl xl:rounded-3xl border-[2px] sm:border-[3px] border-transparent relative overflow-hidden shadow-sm transition-colors duration-300 flex flex-col min-h-0" 
+              style={{ 
+                background: settings.darkMode 
+                  ? 'linear-gradient(#0F172A, #0F172A) padding-box, linear-gradient(to bottom, #F97316, #FBBF24) border-box'
+                  : 'linear-gradient(#F5F5F7, #F5F5F7) padding-box, linear-gradient(to bottom, #F97316, #FBBF24) border-box'
+              }}
+            >
+              {(() => {
+                const todayStr = new Date().toISOString().split('T')[0];
+                const todayRecord = attendanceRecords?.find(r => r.userId === user?.id && r.date === todayStr);
+                return user && !todayRecord && dismissedSignIn ? (
+                  <div onClick={() => setDismissedSignIn(false)} className="bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 p-3 text-center text-xs font-semibold border-b border-red-500/20 flex items-center justify-center space-x-2 cursor-pointer transition duration-300 shrink-0">
+                    <span className="animate-pulse">⚠️ {settings.language === 'sw' ? 'Haujasaini kuingia kazini bado leo! Usiposaini utaonekana haupo kazini. Bofya hapa kusaini sasa.' : "You haven't signed in to work today! You will be marked absent if you don't check in. Click here to check in now."}</span>
+                  </div>
+                ) : null;
+              })()}
+              <div className="flex-1 w-full relative min-h-0 h-full flex flex-col overflow-y-auto">
+                <ErrorBoundary inline resetKey={activePage} activePage={activePage}>
+                  <Suspense fallback={
+                    <div className="flex-1 w-full flex flex-col items-center justify-center min-h-[250px] p-6">
+                      <div className="w-8 h-8 border-3 border-[#007AFF] border-t-transparent rounded-full animate-spin"></div>
+                      <span className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400 tracking-wide">
+                        {settings.language === 'sw' ? 'Inapakia...' : 'Loading...'}
+                      </span>
+                    </div>
+                  }>
+                    {renderPage()}
+                  </Suspense>
+                </ErrorBoundary>
+              </div>
+            </div>
+          </div>
+        </div>
+        
+        {/* Fullscreen check-in modal overlay */}
+        {(() => {
+          const todayStr = new Date().toISOString().split('T')[0];
+          const todayRecord = attendanceRecords?.find(r => r.userId === user?.id && r.date === todayStr);
+          if (user && !todayRecord && !dismissedSignIn) {
+            return (
+              <div className="fixed inset-0 bg-black/70 backdrop-blur-md flex items-center justify-center z-[9999] p-4 font-sans">
+                <div className="bg-white dark:bg-slate-900 rounded-[2.5rem] shadow-2xl max-w-md w-full overflow-hidden border border-gray-100 dark:border-slate-800 p-8 text-center transform scale-100 transition-all">
+                  <div className="w-20 h-20 bg-amber-50 dark:bg-amber-950/30 rounded-full flex items-center justify-center mx-auto mb-6 text-amber-500">
+                    <svg className="w-10 h-10 animate-bounce" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                    </svg>
+                  </div>
+                  
+                  <h3 className="text-2xl font-bold text-gray-900 dark:text-white mb-3">
+                    {settings.language === 'sw' ? 'Saini kuingia Kazini!' : 'Clock In for Duty!'}
+                  </h3>
+                  
+                  <p className="text-sm text-gray-500 dark:text-gray-400 mb-8 px-2 leading-relaxed">
+                    {settings.language === 'sw' ? (
+                      <>
+                        Habari ya leo, <span className="font-bold text-gray-800 dark:text-gray-200">{user.name}</span>!<br />
+                        Muda wako wa sasa hivi haujarekodiwa leo kwenye mahudhurio.<br />
+                        <span className="font-bold text-red-500 mt-2 block">KUMBUKA: Usiposaini utaonekana haupo kazini leo!</span>
+                      </>
+                    ) : (
+                      <>
+                        Good day, <span className="font-bold text-gray-800 dark:text-gray-200">{user.name}</span>!<br />
+                        You have not registered your attendance for today.<br />
+                        <span className="font-bold text-red-500 mt-2 block">NOTE: If you don't sign in, you will be marked as absent today!</span>
+                      </>
+                    )}
+                  </p>
+                  
+                  <div className="flex flex-col space-y-3">
+                    <button
+                      onClick={() => {
+                        const newRec: AttendanceRecord = {
+                          id: Math.random().toString(36).substr(2, 9),
+                          userId: user.id,
+                          employeeName: user.name,
+                          date: todayStr,
+                          signInTime: new Date().toISOString(),
+                          status: 'PRESENT'
+                        };
+                        addAttendanceRecord(newRec);
+                      }}
+                      className="w-full bg-[#007AFF] hover:bg-blue-600 dark:bg-blue-600 dark:hover:bg-blue-500 text-white font-bold py-4 px-6 rounded-2xl transition active:scale-98 shadow-md flex items-center justify-center space-x-2"
+                    >
+                      <span>{settings.language === 'sw' ? 'Saini Kuingia Sasa (Clock In)' : 'Sign In Now (Clock In)'}</span>
+                    </button>
+                    
+                    <button
+                      onClick={() => setDismissedSignIn(true)}
+                      className="w-full text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 font-medium py-2 text-sm transition"
+                    >
+                      {settings.language === 'sw' ? 'Nitasaini Baadae' : 'Sign in Later'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          }
+          return null;
+        })()}
+
+        {/* Global Branch Creation & Management Modal */}
+        <BranchModal isOpen={isBranchModalOpen} onClose={closeBranchModal} />
+
+        {/* Global Subscription Payment Modal (Mounted at Root Level - 100% Above Everything) */}
+        <SubscriptionPaymentModal isOpen={isSubscriptionModalOpen} onClose={closeSubscriptionModal} />
+      </div>
+    </LicenseGate>
+  );
+};
+
+const App: React.FC = () => {
+  return (<StoreProvider><AppContent /></StoreProvider>);
+};
+
+export default App;

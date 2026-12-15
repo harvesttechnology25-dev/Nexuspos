@@ -1,0 +1,1248 @@
+{
+  "users": [
+    {
+      "id": "1",
+      "username": "admin",
+      "name": "Admin User",
+      "role": "ADMIN",
+      "permissions": [
+        "view_dashboard",
+        "manage_inventory",
+        "process_sale",
+        "view_reports",
+        "manage_customers",
+        "manage_users",
+        "view_performance",
+        "manage_settings",
+        "manage_expenses",
+        "view_profit",
+        "view_logs",
+        "manage_returns",
+        "manage_suppliers",
+        "manage_purchase_orders",
+        "manage_return_purchase_orders",
+        "view_stock_lifecycle",
+        "manage_payroll",
+        "manage_attendance",
+        "manage_stock_adjustment",
+        "manage_batches",
+        "manage_kitchen",
+        "manage_vendor"
+      ],
+      "password": "password",
+      "requiresPasswordChange": false
+    },
+    {
+      "id": "2",
+      "username": "staff",
+      "name": "John Doe",
+      "role": "CASHIER",
+      "permissions": [
+        "process_sale",
+        "manage_customers"
+      ],
+      "password": "password",
+      "requiresPasswordChange": false
+    },
+    {
+      "id": "99",
+      "username": "vendor",
+      "name": "System Vendor",
+      "role": "VENDOR",
+      "permissions": [
+        "manage_vendor"
+      ],
+      "password": "vendor_access",
+      "requiresPasswordChange": false
+    },
+    {
+      "id": "usr_1794375693230_327w",
+      "username": "said_admin",
+      "name": "Said Mohamed",
+      "role": "ADMIN",
+      "phone": "0712345678",
+      "address": "",
+      "password": "password123",
+      "active": true,
+      "requiresPasswordChange": false,
+      "permissions": [
+        "view_dashboard",
+        "manage_inventory",
+        "process_sale",
+        "view_reports",
+        "manage_customers",
+        "manage_users",
+        "view_performance",
+        "manage_settings",
+        "manage_expenses",
+        "view_profit",
+        "manage_returns",
+        "view_logs",
+        "manage_vendor",
+        "manage_suppliers",
+        "manage_purchase_orders",
+        "manage_return_purchase_orders",
+        "view_stock_lifecycle",
+        "manage_kitchen",
+        "manage_carwash",
+        "manage_payroll",
+        "manage_attendance",
+        "manage_stock_adjustment",
+        "manage_batches"
+      ],
+      "allowedBusinessTypes": [
+        "CAR_WASH"
+      ]
+    }
+  ],
+  "products": [
+    {
+      "id": "demo-cw-1",
+      "name": "Full Wash - Saloon / Small Car (Nje, Ndani & Vacuum)",
+      "categoryId": "cat-cw-1",
+      "price": 10000,
+      "buyingPrice": 0,
+      "stock": 999,
+      "openBalance": 999,
+      "sku": "WASH-FULL-SALOON",
+      "unit": "Huduma",
+      "lowStockThreshold": 5,
+      "expiryAlertThreshold": 0,
+      "trackStock": false,
+      "imageUrl": "https://images.unsplash.com/photo-1520340356584-f9917d1eea6f?w=200&auto=format&fit=crop&q=60",
+      "isAvailable": true,
+      "isService": true,
+      "washerCommission": 2000,
+      "washerCommissionType": "FIXED"
+    },
+    {
+      "id": "demo-cw-2",
+      "name": "Full Wash - SUV / 4x4 / Pickup (Nje, Ndani & Vacuum)",
+      "categoryId": "cat-cw-1",
+      "price": 15000,
+      "buyingPrice": 0,
+      "stock": 999,
+      "openBalance": 999,
+      "sku": "WASH-FULL-SUV",
+      "unit": "Huduma",
+      "lowStockThreshold": 5,
+      "expiryAlertThreshold": 0,
+      "trackStock": false,
+      "imageUrl": "https://images.unsplash.com/photo-1552519507-da3b142c6e3d?w=200&auto=format&fit=crop&q=60",
+      "isAvailable": true,
+      "isService": true,
+      "washerCommission": 3000,
+      "washerCommissionType": "FIXED"
+    },
+    {
+      "id": "demo-cw-3",
+      "name": "Kuosha Nje Tu - Saloon / Small Car (Body Wash)",
+      "categoryId": "cat-cw-1",
+      "price": 5000,
+      "buyingPrice": 0,
+      "stock": 999,
+      "openBalance": 999,
+      "sku": "WASH-BODY-SALOON",
+      "unit": "Huduma",
+      "lowStockThreshold": 5,
+      "expiryAlertThreshold": 0,
+      "trackStock": false,
+      "imageUrl": "https://images.unsplash.com/photo-1607860108855-64acf2078ed9?w=200&auto=format&fit=crop&q=60",
+      "isAvailable": true,
+      "isService": true,
+      "washerCommission": 1000,
+      "washerCommissionType": "FIXED"
+    },
+    {
+      "id": "demo-cw-4",
+      "name": "Kuosha Nje Tu - SUV / 4x4 / Pickup (Body Wash)",
+      "categoryId": "cat-cw-1",
+      "price": 8000,
+      "buyingPrice": 0,
+      "stock": 999,
+      "openBalance": 999,
+      "sku": "WASH-BODY-SUV",
+      "unit": "Huduma",
+      "lowStockThreshold": 5,
+      "expiryAlertThreshold": 0,
+      "trackStock": false,
+      "imageUrl": "https://images.unsplash.com/photo-1549399542-7e3f8b79c341?w=200&auto=format&fit=crop&q=60",
+      "isAvailable": true,
+      "isService": true,
+      "washerCommission": 1500,
+      "washerCommissionType": "FIXED"
+    },
+    {
+      "id": "demo-cw-5",
+      "name": "Kuosha Pikipiki / Bodaboda (Motorbike Wash)",
+      "categoryId": "cat-cw-1",
+      "price": 3000,
+      "buyingPrice": 0,
+      "stock": 999,
+      "openBalance": 999,
+      "sku": "WASH-BODABODA",
+      "unit": "Huduma",
+      "lowStockThreshold": 5,
+      "expiryAlertThreshold": 0,
+      "trackStock": false,
+      "imageUrl": "https://images.unsplash.com/photo-1558981806-ec527fa84c39?w=200&auto=format&fit=crop&q=60",
+      "isAvailable": true,
+      "isService": true,
+      "washerCommission": 700,
+      "washerCommissionType": "FIXED"
+    },
+    {
+      "id": "demo-cw-6",
+      "name": "Kuosha Bajaj / Miguu Mitatu (Tuk-tuk Wash)",
+      "categoryId": "cat-cw-1",
+      "price": 4000,
+      "buyingPrice": 0,
+      "stock": 999,
+      "openBalance": 999,
+      "sku": "WASH-BAJAJ",
+      "unit": "Huduma",
+      "lowStockThreshold": 5,
+      "expiryAlertThreshold": 0,
+      "trackStock": false,
+      "imageUrl": "https://images.unsplash.com/photo-1571127236794-81c0bbfe1ce3?w=200&auto=format&fit=crop&q=60",
+      "isAvailable": true,
+      "isService": true,
+      "washerCommission": 1000,
+      "washerCommissionType": "FIXED"
+    },
+    {
+      "id": "demo-cw-7",
+      "name": "Kuosha Minibus / Coaster / Noah / Alphard",
+      "categoryId": "cat-cw-1",
+      "price": 20000,
+      "buyingPrice": 0,
+      "stock": 999,
+      "openBalance": 999,
+      "sku": "WASH-MINIBUS",
+      "unit": "Huduma",
+      "lowStockThreshold": 5,
+      "expiryAlertThreshold": 0,
+      "trackStock": false,
+      "imageUrl": "https://images.unsplash.com/photo-1544620347-c4fd4a3d5957?w=200&auto=format&fit=crop&q=60",
+      "isAvailable": true,
+      "isService": true,
+      "washerCommission": 4000,
+      "washerCommissionType": "FIXED"
+    },
+    {
+      "id": "demo-cw-8",
+      "name": "Kuosha Lori Kubwa / Tipper / Canter / Truck",
+      "categoryId": "cat-cw-1",
+      "price": 40000,
+      "buyingPrice": 0,
+      "stock": 999,
+      "openBalance": 999,
+      "sku": "WASH-TRUCK",
+      "unit": "Huduma",
+      "lowStockThreshold": 5,
+      "expiryAlertThreshold": 0,
+      "trackStock": false,
+      "imageUrl": "https://images.unsplash.com/photo-1601584115197-04ecc0da31d7?w=200&auto=format&fit=crop&q=60",
+      "isAvailable": true,
+      "isService": true,
+      "washerCommission": 8000,
+      "washerCommissionType": "FIXED"
+    },
+    {
+      "id": "demo-cw-9",
+      "name": "Kuosha Injini kwa Dawa (Engine Degrease & Steam)",
+      "categoryId": "cat-cw-2",
+      "price": 10000,
+      "buyingPrice": 1500,
+      "stock": 999,
+      "openBalance": 999,
+      "sku": "WASH-ENGINE",
+      "unit": "Huduma",
+      "lowStockThreshold": 5,
+      "expiryAlertThreshold": 0,
+      "trackStock": false,
+      "imageUrl": "https://images.unsplash.com/photo-1486006920555-c77dce18193b?w=200&auto=format&fit=crop&q=60",
+      "isAvailable": true,
+      "isService": true,
+      "washerCommission": 2500,
+      "washerCommissionType": "FIXED"
+    },
+    {
+      "id": "demo-cw-10",
+      "name": "Kuosha Chini ya Gari (Chassis Underwash Ramp)",
+      "categoryId": "cat-cw-2",
+      "price": 10000,
+      "buyingPrice": 0,
+      "stock": 999,
+      "openBalance": 999,
+      "sku": "WASH-UNDERWASH",
+      "unit": "Huduma",
+      "lowStockThreshold": 5,
+      "expiryAlertThreshold": 0,
+      "trackStock": false,
+      "imageUrl": "https://images.unsplash.com/photo-1619642751034-765dfdf7c58e?w=200&auto=format&fit=crop&q=60",
+      "isAvailable": true,
+      "isService": true,
+      "washerCommission": 2000,
+      "washerCommissionType": "FIXED"
+    },
+    {
+      "id": "demo-cw-11",
+      "name": "Kung'arisha Gari / Machine Buffing & Wax Polish",
+      "categoryId": "cat-cw-2",
+      "price": 30000,
+      "buyingPrice": 5000,
+      "stock": 999,
+      "openBalance": 999,
+      "sku": "WASH-WAX-BUFF",
+      "unit": "Huduma",
+      "lowStockThreshold": 5,
+      "expiryAlertThreshold": 0,
+      "trackStock": false,
+      "imageUrl": "https://images.unsplash.com/photo-1605559424843-9e4c228bf1c2?w=200&auto=format&fit=crop&q=60",
+      "isAvailable": true,
+      "isService": true,
+      "washerCommission": 6000,
+      "washerCommissionType": "FIXED"
+    },
+    {
+      "id": "demo-cw-12",
+      "name": "Kung'arisha Taa Zilizofifia (Headlight Restoration)",
+      "categoryId": "cat-cw-2",
+      "price": 15000,
+      "buyingPrice": 2000,
+      "stock": 999,
+      "openBalance": 999,
+      "sku": "WASH-HEADLIGHT",
+      "unit": "Huduma",
+      "lowStockThreshold": 5,
+      "expiryAlertThreshold": 0,
+      "trackStock": false,
+      "imageUrl": "https://images.unsplash.com/photo-1511919884226-fd3cad34687c?w=200&auto=format&fit=crop&q=60",
+      "isAvailable": true,
+      "isService": true,
+      "washerCommission": 3000,
+      "washerCommissionType": "FIXED"
+    },
+    {
+      "id": "demo-cw-13",
+      "name": "Kung'arisha Matairi (Tyre Shine & Dressing)",
+      "categoryId": "cat-cw-2",
+      "price": 3000,
+      "buyingPrice": 500,
+      "stock": 999,
+      "openBalance": 999,
+      "sku": "WASH-TYRESHINE",
+      "unit": "Huduma",
+      "lowStockThreshold": 5,
+      "expiryAlertThreshold": 0,
+      "trackStock": false,
+      "imageUrl": "https://images.unsplash.com/photo-1578844251758-2f71da64c96f?w=200&auto=format&fit=crop&q=60",
+      "isAvailable": true,
+      "isService": true,
+      "washerCommission": 600,
+      "washerCommissionType": "FIXED"
+    },
+    {
+      "id": "demo-cw-14",
+      "name": "Kuosha Viti kwa Shampoo (Interior Seats Deep Cleaning)",
+      "categoryId": "cat-cw-3",
+      "price": 35000,
+      "buyingPrice": 4000,
+      "stock": 999,
+      "openBalance": 999,
+      "sku": "WASH-SEATS-SHAMPOO",
+      "unit": "Huduma",
+      "lowStockThreshold": 5,
+      "expiryAlertThreshold": 0,
+      "trackStock": false,
+      "imageUrl": "https://images.unsplash.com/photo-1563720223185-11003d516935?w=200&auto=format&fit=crop&q=60",
+      "isAvailable": true,
+      "isService": true,
+      "washerCommission": 7000,
+      "washerCommissionType": "FIXED"
+    },
+    {
+      "id": "demo-cw-15",
+      "name": "Kusafisha Dari & Milango (Roof Liner & Door Panels)",
+      "categoryId": "cat-cw-3",
+      "price": 25000,
+      "buyingPrice": 3000,
+      "stock": 999,
+      "openBalance": 999,
+      "sku": "WASH-ROOFLINER",
+      "unit": "Huduma",
+      "lowStockThreshold": 5,
+      "expiryAlertThreshold": 0,
+      "trackStock": false,
+      "imageUrl": "https://images.unsplash.com/photo-1503376780353-7e6692767b70?w=200&auto=format&fit=crop&q=60",
+      "isAvailable": true,
+      "isService": true,
+      "washerCommission": 5000,
+      "washerCommissionType": "FIXED"
+    },
+    {
+      "id": "demo-cw-16",
+      "name": "Kuosha Mikeka ya Gari kwa Dawa (Floor Mats Steam Wash)",
+      "categoryId": "cat-cw-3",
+      "price": 5000,
+      "buyingPrice": 500,
+      "stock": 999,
+      "openBalance": 999,
+      "sku": "WASH-FLOORMATS",
+      "unit": "Huduma",
+      "lowStockThreshold": 5,
+      "expiryAlertThreshold": 0,
+      "trackStock": false,
+      "imageUrl": "https://images.unsplash.com/photo-1580273916550-e323be2ae537?w=200&auto=format&fit=crop&q=60",
+      "isAvailable": true,
+      "isService": true,
+      "washerCommission": 1000,
+      "washerCommissionType": "FIXED"
+    },
+    {
+      "id": "demo-cw-17",
+      "name": "Pafyumu ya Gari (Car Air Freshener Hanging)",
+      "categoryId": "cat-cw-4",
+      "price": 5000,
+      "buyingPrice": 2500,
+      "stock": 50,
+      "openBalance": 50,
+      "sku": "ACC-AIR-FRESHENER",
+      "unit": "Pcs",
+      "lowStockThreshold": 10,
+      "expiryAlertThreshold": 0,
+      "trackStock": true,
+      "imageUrl": "https://images.unsplash.com/photo-1615397349754-cfa2066a298e?w=200&auto=format&fit=crop&q=60",
+      "isAvailable": true
+    },
+    {
+      "id": "demo-cw-18",
+      "name": "Kitambaa cha Kukaushia cha Microfiber Towel",
+      "categoryId": "cat-cw-4",
+      "price": 4000,
+      "buyingPrice": 2000,
+      "stock": 45,
+      "openBalance": 45,
+      "sku": "ACC-MICROFIBER",
+      "unit": "Pcs",
+      "lowStockThreshold": 8,
+      "expiryAlertThreshold": 0,
+      "trackStock": true,
+      "imageUrl": "https://images.unsplash.com/photo-1584308666744-24d5c474f2ae?w=200&auto=format&fit=crop&q=60",
+      "isAvailable": true
+    },
+    {
+      "id": "demo-cw-19",
+      "name": "Shampoo ya Gari ya Nyumbani 500ml",
+      "categoryId": "cat-cw-4",
+      "price": 12000,
+      "buyingPrice": 7000,
+      "stock": 30,
+      "openBalance": 30,
+      "sku": "ACC-CAR-SOAP",
+      "unit": "Pcs",
+      "lowStockThreshold": 5,
+      "expiryAlertThreshold": 0,
+      "trackStock": true,
+      "imageUrl": "https://images.unsplash.com/photo-1585751119414-ef2636f8aede?w=200&auto=format&fit=crop&q=60",
+      "isAvailable": true
+    },
+    {
+      "id": "demo-cw-20",
+      "name": "Maji ya Kunywa ya Baridi 500ml (Drinking Water)",
+      "categoryId": "cat-cw-4",
+      "price": 1000,
+      "buyingPrice": 500,
+      "stock": 120,
+      "openBalance": 120,
+      "sku": "DRINK-WATER-500",
+      "unit": "Pcs",
+      "lowStockThreshold": 20,
+      "expiryAlertThreshold": 0,
+      "trackStock": true,
+      "imageUrl": "https://images.unsplash.com/photo-1548839140-29a749e1bc4e?w=200&auto=format&fit=crop&q=60",
+      "isAvailable": true
+    }
+  ],
+  "categories": [
+    {
+      "id": "cat-cw-1",
+      "name": "Huduma za Kuosha Nje & Ndani (Wash Packages)"
+    },
+    {
+      "id": "cat-cw-2",
+      "name": "Huduma Maalum & Kung'arisha (Detailing & Buffing)"
+    },
+    {
+      "id": "cat-cw-3",
+      "name": "Usafi wa Ndani & Viti (Upholstery Cleaning)"
+    },
+    {
+      "id": "cat-cw-4",
+      "name": "Vifaa vya Gari & Vinywaji (Accessories & Drinks)"
+    }
+  ],
+  "units": [
+    {
+      "id": "u1",
+      "name": "Pcs"
+    },
+    {
+      "id": "u2",
+      "name": "Kg"
+    },
+    {
+      "id": "u3",
+      "name": "Box"
+    },
+    {
+      "id": "u4",
+      "name": "Litre"
+    },
+    {
+      "id": "u5",
+      "name": "Meter"
+    },
+    {
+      "id": "u6",
+      "name": "Set"
+    },
+    {
+      "id": "u7",
+      "name": "Dozen"
+    }
+  ],
+  "sales": [
+    {
+      "id": "6460",
+      "date": "2026-09-15T09:17:21.763Z",
+      "totalAmount": 10000,
+      "cashierName": "Admin User",
+      "items": [
+        {
+          "productId": "demo-cw-1",
+          "productName": "Full Wash - Saloon / Small Car (Nje, Ndani & Vacuum)",
+          "quantity": 1,
+          "priceAtSale": 10000,
+          "discount": 0
+        }
+      ],
+      "paymentMethod": "CASH",
+      "amountTendered": 10000,
+      "change": 0,
+      "status": "COMPLETED",
+      "wasPendingBill": true,
+      "vehiclePlateNumber": "TY546454",
+      "vehicleType": "SALOON",
+      "washerStaffName": "Omary Athumani Mmasa",
+      "washerCommission": 2000,
+      "bayNumber": "Bay 1",
+      "washStatus": "WAITING",
+      "paidDate": "2026-09-15T09:20:09.979Z"
+    }
+  ],
+  "customers": [],
+  "expenses": [],
+  "expenseCategories": [
+    {
+      "id": "ec1",
+      "name": "Rent"
+    },
+    {
+      "id": "ec2",
+      "name": "Utilities"
+    },
+    {
+      "id": "ec3",
+      "name": "Salary"
+    },
+    {
+      "id": "ec4",
+      "name": "Maintenance"
+    },
+    {
+      "id": "ec5",
+      "name": "Marketing"
+    },
+    {
+      "id": "ec6",
+      "name": "Inventory"
+    },
+    {
+      "id": "ec7",
+      "name": "Other"
+    }
+  ],
+  "logs": [
+    {
+      "id": "e1q8jon01",
+      "timestamp": "2026-09-15T10:41:51.297Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "INVENTORY",
+      "description": "Deleted product ID: 122i94p3z"
+    },
+    {
+      "id": "lquy23k5c",
+      "timestamp": "2026-09-15T09:20:09.979Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "SALES",
+      "description": "Updated Sale: 6460"
+    },
+    {
+      "id": "bs3r8kh1l",
+      "timestamp": "2026-09-15T09:17:21.763Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "SALES",
+      "description": "New Sale: 6460 - TSh 10,000.00"
+    },
+    {
+      "id": "o34mb9c39",
+      "timestamp": "2026-09-15T09:15:30.418Z",
+      "userId": "99",
+      "userName": "System Vendor",
+      "type": "SYSTEM",
+      "description": "Demo Mode turned ON for CAR_WASH. Transaction data reset."
+    },
+    {
+      "id": "cyc7wj2pu",
+      "timestamp": "2026-09-15T09:15:24.931Z",
+      "userId": "99",
+      "userName": "System Vendor",
+      "type": "SYSTEM",
+      "description": "Demo Mode turned OFF for CAR_WASH. Transaction data reset."
+    },
+    {
+      "id": "4ys9864sk",
+      "timestamp": "2026-09-15T09:15:21.930Z",
+      "userId": "99",
+      "userName": "System Vendor",
+      "type": "SETTINGS",
+      "description": "Updated system settings"
+    },
+    {
+      "id": "c386pu1ub",
+      "timestamp": "2026-09-15T09:15:18.771Z",
+      "userId": "99",
+      "userName": "System Vendor",
+      "type": "AUTH",
+      "description": "User logged in: vendor"
+    },
+    {
+      "id": "js09tydbu",
+      "timestamp": "2026-09-15T09:15:16.042Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "AUTH",
+      "description": "User logged out: admin"
+    },
+    {
+      "id": "63hotawed",
+      "timestamp": "2026-09-15T09:15:02.098Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "SETTINGS",
+      "description": "Updated system settings"
+    },
+    {
+      "id": "59cxvu9ke",
+      "timestamp": "2026-09-15T09:14:38.738Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "ATTENDANCE",
+      "description": "Signed In: Admin User at 12:14:38 PM"
+    },
+    {
+      "id": "i44e2kxdw",
+      "timestamp": "2026-09-15T09:14:37.731Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "SETTINGS",
+      "description": "Updated system settings"
+    },
+    {
+      "id": "rnfoqyzj4",
+      "timestamp": "2026-09-15T09:14:19.499Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "AUTH",
+      "description": "User logged in: admin"
+    },
+    {
+      "id": "3co08shbc",
+      "timestamp": "2026-09-15T09:14:14.650Z",
+      "userId": "99",
+      "userName": "System Vendor",
+      "type": "AUTH",
+      "description": "User logged out: vendor"
+    },
+    {
+      "id": "c5z01ih32",
+      "timestamp": "2026-09-15T09:14:01.451Z",
+      "userId": "99",
+      "userName": "System Vendor",
+      "type": "AUTH",
+      "description": "User logged in: vendor"
+    },
+    {
+      "id": "tiswru7ov",
+      "timestamp": "2026-09-15T09:13:47.562Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "AUTH",
+      "description": "User logged out: admin"
+    },
+    {
+      "id": "ktlx1jbid",
+      "timestamp": "2026-09-15T09:13:24.610Z",
+      "userId": "99",
+      "userName": "System Vendor",
+      "type": "AUTH",
+      "description": "User logged out: vendor"
+    },
+    {
+      "id": "mgaw2v69j",
+      "timestamp": "2026-09-15T09:13:06.371Z",
+      "userId": "99",
+      "userName": "System Vendor",
+      "type": "SYSTEM",
+      "description": "Demo Mode turned ON for CAR_WASH. Transaction data reset."
+    },
+    {
+      "id": "9z826f42d",
+      "timestamp": "2026-09-15T08:49:36.404Z",
+      "userId": "99",
+      "userName": "System Vendor",
+      "type": "ATTENDANCE",
+      "description": "Signed In: System Vendor at 11:49:36 AM"
+    },
+    {
+      "id": "shu285hu3",
+      "timestamp": "2026-09-15T08:49:32.964Z",
+      "userId": "99",
+      "userName": "System Vendor",
+      "type": "AUTH",
+      "description": "User logged in: vendor"
+    },
+    {
+      "id": "4isibeb1n",
+      "timestamp": "2026-07-03T10:00:36.672Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "SALES",
+      "description": "New Sale: LN3975 - TSh 239,999.00"
+    },
+    {
+      "id": "r159sowem",
+      "timestamp": "2026-07-03T10:00:36.672Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "CUSTOMER",
+      "description": "Updated customer: mwajuma bakari"
+    },
+    {
+      "id": "xyqyufohv",
+      "timestamp": "2026-07-03T09:59:16.183Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "CUSTOMER",
+      "description": "Added customer: mwajuma bakari"
+    },
+    {
+      "id": "3tinmosnn",
+      "timestamp": "2026-07-03T09:47:04.663Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "SETTINGS",
+      "description": "Updated system settings"
+    },
+    {
+      "id": "njree7ijl",
+      "timestamp": "2026-07-03T09:45:33.751Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "SALES",
+      "description": "Updated Sale: LN7587"
+    },
+    {
+      "id": "s486oc97y",
+      "timestamp": "2026-07-03T09:26:18.338Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "SALES",
+      "description": "New Sale: LN7587 - TSh 180,000.00"
+    },
+    {
+      "id": "4vgkgy0l2",
+      "timestamp": "2026-07-03T09:26:18.338Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "CUSTOMER",
+      "description": "Updated customer: Omary Athumani Mmasa"
+    },
+    {
+      "id": "p3nz78zds",
+      "timestamp": "2026-07-03T09:24:28.952Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "CUSTOMER",
+      "description": "Added customer: Omary Athumani Mmasa"
+    },
+    {
+      "id": "b9x1cfi3v",
+      "timestamp": "2026-07-03T09:00:53.457Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "SETTINGS",
+      "description": "Updated system settings"
+    },
+    {
+      "id": "tma4bw9dz",
+      "timestamp": "2026-07-03T09:00:48.376Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "AUTH",
+      "description": "User logged in: admin"
+    },
+    {
+      "id": "39lahcuip",
+      "timestamp": "2026-07-03T09:00:40.000Z",
+      "userId": "99",
+      "userName": "System Vendor",
+      "type": "AUTH",
+      "description": "User logged out: vendor"
+    },
+    {
+      "id": "tsrimcxrj",
+      "timestamp": "2026-07-03T09:00:10.880Z",
+      "userId": "99",
+      "userName": "System Vendor",
+      "type": "SETTINGS",
+      "description": "Updated system settings"
+    },
+    {
+      "id": "fec14k1ta",
+      "timestamp": "2026-07-03T08:58:08.473Z",
+      "userId": "99",
+      "userName": "System Vendor",
+      "type": "AUTH",
+      "description": "User logged in: vendor"
+    },
+    {
+      "id": "760l29elm",
+      "timestamp": "2026-07-03T08:57:49.432Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "AUTH",
+      "description": "User logged out: admin"
+    },
+    {
+      "id": "614c998i5",
+      "timestamp": "2026-06-15T12:08:15.010Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "SALES",
+      "description": "Updated Sale: 9739"
+    },
+    {
+      "id": "l1f3p220w",
+      "timestamp": "2026-06-15T12:04:49.760Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "SALES",
+      "description": "New Sale: 9739 - TSh 400,000.00"
+    },
+    {
+      "id": "m57yl0977",
+      "timestamp": "2026-06-15T11:08:46.250Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "AUTH",
+      "description": "User logged in: admin"
+    },
+    {
+      "id": "zf8fuae9k",
+      "timestamp": "2026-06-02T15:15:26.201Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "RETURN_PO",
+      "description": "Confirmed refund for PO return #RET-UPY1M. Deducted TSh 400,000.00 from PO #PO-3328"
+    },
+    {
+      "id": "2p9mrva04",
+      "timestamp": "2026-06-02T14:46:12.053Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "SALES",
+      "description": "New Sale: PVEXFZE50 - TSh 400,000.00"
+    },
+    {
+      "id": "hyjbx1g6a",
+      "timestamp": "2026-06-02T14:20:33.383Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "RETURN_PO",
+      "description": "Processed PO return #RET-UPY1M to omary company. Waiting for financial confirmation."
+    },
+    {
+      "id": "9isx2jpc8",
+      "timestamp": "2026-06-02T14:18:51.686Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "PURCHASE_ORDER",
+      "description": "Updated PO #PO-3328"
+    },
+    {
+      "id": "md1fos36q",
+      "timestamp": "2026-06-02T14:18:51.686Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "INVENTORY",
+      "description": "Added product: iphone 17"
+    },
+    {
+      "id": "6d9q0rfak",
+      "timestamp": "2026-06-02T14:18:08.510Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "PURCHASE_ORDER",
+      "description": "Received PO #PO-3328 from omary company. Status changed to RECEIVED. Stock must be updated manually per item."
+    },
+    {
+      "id": "pplyb1k30",
+      "timestamp": "2026-06-02T14:17:54.030Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "PURCHASE_ORDER",
+      "description": "Created PO #PO-3328 for omary company"
+    },
+    {
+      "id": "u2waqw34q",
+      "timestamp": "2026-06-02T14:08:30.327Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "PURCHASE_ORDER",
+      "description": "Deleted PO #PO-2621"
+    },
+    {
+      "id": "3g2h1px2y",
+      "timestamp": "2026-06-02T14:08:23.359Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "INVENTORY",
+      "description": "Deleted product ID: new-product-yuwujesqy"
+    },
+    {
+      "id": "p0n73m9dk",
+      "timestamp": "2026-06-02T14:08:20.487Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "INVENTORY",
+      "description": "Deleted product ID: new-product-n1qjop9t6"
+    },
+    {
+      "id": "ezy46a950",
+      "timestamp": "2026-06-02T14:03:32.832Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "PURCHASE_ORDER",
+      "description": "Received PO #PO-2621 from omary company. Status changed to RECEIVED. All item stock updated or added in inventory."
+    },
+    {
+      "id": "8nkcs6z5g",
+      "timestamp": "2026-06-02T14:03:18.800Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "PURCHASE_ORDER",
+      "description": "Created PO #PO-2621 for omary company"
+    },
+    {
+      "id": "nkdpiaaja",
+      "timestamp": "2026-06-02T14:02:24.264Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "PURCHASE_ORDER",
+      "description": "Deleted PO #PO-8808"
+    },
+    {
+      "id": "b802cnqsp",
+      "timestamp": "2026-06-02T14:02:21.720Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "PURCHASE_ORDER",
+      "description": "Deleted PO #PO-710"
+    },
+    {
+      "id": "ikjm8oq2f",
+      "timestamp": "2026-06-02T13:59:39.680Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "PURCHASE_ORDER",
+      "description": "Received PO #PO-710 from omary company. Status changed to RECEIVED. All item stock updated or added in inventory."
+    },
+    {
+      "id": "q4ra9to4d",
+      "timestamp": "2026-06-02T13:49:45.721Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "PURCHASE_ORDER",
+      "description": "Updated PO #PO-710"
+    },
+    {
+      "id": "x5ghx5ffb",
+      "timestamp": "2026-06-02T13:39:08.854Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "PURCHASE_ORDER",
+      "description": "Created PO #PO-710 for omary company"
+    },
+    {
+      "id": "gp4sgt2vd",
+      "timestamp": "2026-06-02T13:38:01.078Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "PURCHASE_ORDER",
+      "description": "Updated PO #PO-8808"
+    },
+    {
+      "id": "utp6dzky1",
+      "timestamp": "2026-06-02T13:37:17.654Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "PURCHASE_ORDER",
+      "description": "Updated PO #PO-8808"
+    },
+    {
+      "id": "0ctb7bvdg",
+      "timestamp": "2026-06-02T13:31:03.878Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "PURCHASE_ORDER",
+      "description": "Created PO #PO-8808 for omary company"
+    },
+    {
+      "id": "9t9dvat88",
+      "timestamp": "2026-06-02T13:30:35.342Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "SUPPLIER",
+      "description": "Added supplier: omary company"
+    },
+    {
+      "id": "3sbu2v8ts",
+      "timestamp": "2026-06-02T13:29:12.038Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "SETTINGS",
+      "description": "Updated system settings"
+    },
+    {
+      "id": "dy06ri63i",
+      "timestamp": "2026-06-02T13:29:09.791Z",
+      "userId": "1",
+      "userName": "Admin User",
+      "type": "AUTH",
+      "description": "User logged in: admin"
+    }
+  ],
+  "returns": [],
+  "suppliers": [
+    {
+      "name": "omary company",
+      "contactPerson": "Omary Athumani Mmasa",
+      "email": "",
+      "phone": "",
+      "address": "Mwatulole\nMwatulole",
+      "id": "o9uls0vnd"
+    }
+  ],
+  "purchaseOrders": [],
+  "returnPurchaseOrders": [],
+  "settings": {
+    "storeName": "Mlimani Car Wash",
+    "storeEmail": "said@mlimanicarwash.com",
+    "storePhone": "0712345678",
+    "storeAddress": "Tanzania",
+    "tinNumber": "",
+    "accentColor": "#007AFF",
+    "language": "en",
+    "darkMode": false,
+    "logoUrl": "",
+    "useUtc": false,
+    "businessType": "CAR_WASH",
+    "prescriptionMode": "WARNING",
+    "holidayTheme": false,
+    "gridMenuMode": false,
+    "enableMainMenu": true,
+    "autoBackupInterval": 0,
+    "invoiceFormat": "THERMAL",
+    "smsConfig": {
+      "provider": "Twilio",
+      "apiKey": "",
+      "senderId": "",
+      "enabled": false,
+      "method": "API"
+    },
+    "emailConfig": {
+      "enabled": false,
+      "provider": "SMTP",
+      "host": "smtp.gmail.com",
+      "port": "587",
+      "user": "",
+      "password": "",
+      "fromEmail": "",
+      "fromName": "Nexus POS",
+      "serviceId": "",
+      "templateId": "",
+      "publicKey": ""
+    },
+    "automatedReport": {
+      "enabled": false,
+      "interval": "24h",
+      "recipient": "",
+      "reportType": "SALES",
+      "lastSent": "2026-06-02T13:28:40.046Z"
+    },
+    "automatedBackup": {
+      "enabled": false,
+      "interval": "24h",
+      "recipient": "",
+      "lastSent": "2026-06-02T13:28:40.047Z"
+    },
+    "license": {
+      "type": "PRO",
+      "startDate": "2026-11-11T05:41:33.230Z",
+      "trialDurationDays": 44,
+      "licenseKey": "DALI-PRO-DALI_NEXUS_1794389854989_63"
+    },
+    "demoActive": {
+      "RETAIL": false,
+      "RESTAURANT": false,
+      "PHARMACY": false,
+      "STATIONERY": false,
+      "MICROFINANCE": false,
+      "CAR_WASH": true
+    },
+    "mobilePaymentChannels": [
+      "Mpesa",
+      "Tigopesa",
+      "Halopesa",
+      "AirtelMoney"
+    ],
+    "cardPaymentProviders": [
+      "NMB",
+      "CRDB",
+      "NBC"
+    ],
+    "enableLoanPenalty": false,
+    "loanPenaltyRate": 5,
+    "loanReminderDaysThreshold": 5,
+    "loanCapital": 10000000,
+    "carWashDefaultCommissionRate": 20,
+    "carWashBaysCount": 4,
+    "carWashRequirePlateNumber": true,
+    "screenPreset": "15inch",
+    "screenScale": "auto",
+    "displayDensity": "standard",
+    "subscription": {
+      "plan": "MONTHLY",
+      "status": "ACTIVE",
+      "startDate": "2026-11-11T05:41:33.230Z",
+      "expiryDate": "2026-12-25T05:41:33.230Z",
+      "trialDurationDays": 30,
+      "monthlyFeeTZS": 30000,
+      "annualFeeTZS": 280000,
+      "customerPhone": "255754123456",
+      "customerEmail": "said@mlimanicarwash.com",
+      "businessName": "Mlimani Car Wash",
+      "autoRenew": true,
+      "lastPaymentDate": "2026-11-11T09:37:39.308Z",
+      "lastPaymentReference": "DALI_NEXUS_1794389854989_63",
+      "lastPaymentAmount": 30000,
+      "lastPaymentProvider": "DALIPAY",
+      "licenseKey": "DALI-PRO-DALI_NEXUS_1794389854989_63"
+    },
+    "daliPayConfig": {
+      "enabled": true,
+      "environment": "sandbox",
+      "apiKey": "",
+      "merchantId": "MCH_NEXUS_VENDOR_101",
+      "secretKey": "",
+      "webhookSecret": "",
+      "currency": "TZS",
+      "apiUrl": "https://api.dalipay.co.tz/api/v1",
+      "vendorPayoutPhone": "255754000000",
+      "vendorEmail": "vendor@nexuspos.co.tz"
+    },
+    "carWashBays": [
+      "Bay 1",
+      "Bay 2",
+      "Bay 3",
+      "Bay 4"
+    ],
+    "carWashVehicleTypes": [
+      "SALOON",
+      "SUV",
+      "BODABODA",
+      "BAJAJ",
+      "MINIBUS",
+      "TRUCK"
+    ]
+  },
+  "employees": [],
+  "payrollRecords": [],
+  "attendanceRecords": [
+    {
+      "id": "ihxehj2bt",
+      "userId": "99",
+      "employeeName": "System Vendor",
+      "date": "2026-07-02",
+      "signInTime": "2026-07-02T10:46:01.698Z",
+      "status": "PRESENT"
+    },
+    {
+      "id": "yq8jcctha",
+      "userId": "1",
+      "employeeName": "Admin User",
+      "date": "2026-07-02",
+      "signInTime": "2026-07-02T10:47:36.554Z",
+      "status": "PRESENT"
+    },
+    {
+      "id": "28g7ewnnv",
+      "userId": "1",
+      "employeeName": "Admin User",
+      "date": "2026-07-03",
+      "signInTime": "2026-07-03T08:42:18.018Z",
+      "status": "PRESENT"
+    },
+    {
+      "id": "glwqtkeda",
+      "userId": "99",
+      "employeeName": "System Vendor",
+      "date": "2026-07-03",
+      "signInTime": "2026-07-03T08:57:04.337Z",
+      "status": "PRESENT"
+    },
+    {
+      "id": "8rtyeiv6v",
+      "userId": "99",
+      "employeeName": "System Vendor",
+      "date": "2026-09-15",
+      "signInTime": "2026-09-15T08:49:36.403Z",
+      "status": "PRESENT"
+    },
+    {
+      "id": "vlsdy1u5k",
+      "userId": "1",
+      "employeeName": "Admin User",
+      "date": "2026-09-15",
+      "signInTime": "2026-09-15T09:14:38.738Z",
+      "status": "PRESENT"
+    }
+  ],
+  "stockAdjustments": []
+}

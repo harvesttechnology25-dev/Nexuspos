@@ -1,0 +1,30 @@
+{
+  "storeName": "NEXUS POS",
+  "storeEmail": "vendor@nexuspos.co.tz",
+  "storePhone": "+255 754 000 000",
+  "storeAddress": "Tanzania",
+  "accentColor": "#007AFF",
+  "language": "sw",
+  "darkMode": false,
+  "defaultTrialDays": 14,
+  "subscriptionPricing": {
+    "monthlyFeeTZS": 30000,
+    "quarterlyFeeTZS": 80000,
+    "semiAnnualFeeTZS": 150000,
+    "annualFeeTZS": 280000,
+    "trialDurationDays": 14
+  },
+  "daliPayConfig": {
+    "enabled": true,
+    "environment": "sandbox",
+    "publicKey": "",
+    "secretKey": "",
+    "apiKey": "",
+    "keyId": "",
+    "merchantId": "",
+    "webhookSecret": "",
+    "currency": "TZS",
+    "apiUrl": "https://app.dalipay.co.tz",
+    "vendorEmail": "vendor@nexuspos.co.tz"
+  }
+}

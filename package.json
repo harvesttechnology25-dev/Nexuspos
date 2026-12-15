@@ -1,0 +1,48 @@
+{
+  "name": "nexus-pos",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "A modern, AI-powered Point of Sale system",
+  "scripts": {
+    "dev": "tsx server.ts",
+    "dev:https": "USE_HTTPS=true tsx server.ts",
+    "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
+    "start": "node dist/server.cjs",
+    "start:https": "USE_HTTPS=true node dist/server.cjs",
+    "generate-ssl": "node scripts/generate-ssl.js",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@google/genai": "^1.30.0",
+    "@types/nodemailer": "^8.0.2",
+    "compression": "^1.8.2",
+    "express": "^5.2.1",
+    "html5-qrcode": "^2.3.8",
+    "jsbarcode": "^3.11.5",
+    "jspdf": "^2.5.1",
+    "jspdf-autotable": "^3.8.1",
+    "lucide-react": "^0.344.0",
+    "motion": "^12.42.2",
+    "mysql2": "^3.24.2",
+    "nodemailer": "^10.6.2",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "recharts": "^2.12.2",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@types/compression": "^1.8.1",
+    "@types/express": "^5.0.6",
+    "@types/node": "^25.9.1",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^4.2.1",
+    "autoprefixer": "^10.4.18",
+    "esbuild": "^0.28.0",
+    "postcss": "^8.4.35",
+    "tailwindcss": "~3.4.17",
+    "tsx": "^4.22.4",
+    "typescript": "^5.2.2",
+    "vite": "^5.1.4"
+  }
+}

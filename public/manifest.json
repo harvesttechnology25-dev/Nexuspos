@@ -1,0 +1,20 @@
+{
+  "id": "/",
+  "name": "Nexus Point of Sale",
+  "short_name": "NexusPOS",
+  "description": "Smart, lightning-fast offline-first Point of Sale & Inventory Management system.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#007AFF",
+  "background_color": "#F5F5F7",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "192x192 512x512",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
