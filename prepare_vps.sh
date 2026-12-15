@@ -76,10 +76,12 @@ $SUDO systemctl enable --now fail2ban || true
 
 # 5. MySQL Production Tuning & Database Setup
 echo -e "\n${YELLOW}[5/7] Inasanidi MySQL Server, database 'nexus_pos' na mtumiaji salama...${NC}"
-if systemctl list-unit-files | grep -q '^mysql\.service'; then
+if [ -f /etc/init.d/mysql ] || [ -f /lib/systemd/system/mysql.service ] || [ -f /usr/lib/systemd/system/mysql.service ]; then
     DB_SERVICE="mysql"
-else
+elif [ -f /etc/init.d/mariadb ] || [ -f /lib/systemd/system/mariadb.service ] || [ -f /usr/lib/systemd/system/mariadb.service ]; then
     DB_SERVICE="mariadb"
+else
+    DB_SERVICE="mysql"
 fi
 $SUDO systemctl enable --now "$DB_SERVICE"
 

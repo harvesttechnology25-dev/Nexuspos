@@ -134,3 +134,144 @@ export function useDebounce<T>(value: T, delayMs = 200): T {
   return debouncedValue;
 }
 
+export const MAX_IMAGE_UPLOAD_MB = 5;
+export const MAX_IMAGE_UPLOAD_BYTES = MAX_IMAGE_UPLOAD_MB * 1024 * 1024;
+
+export interface ProcessedImageResult {
+  dataUrl: string;
+  width: number;
+  height: number;
+  originalBytes: number;
+  outputBytes: number;
+  mimeType: string;
+}
+
+export function formatBytesReadable(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function processImageFileUpload(
+  file: File,
+  options?: {
+    maxDimension?: number;
+    quality?: number;
+    preserveTransparency?: boolean;
+    language?: string;
+  }
+): Promise<ProcessedImageResult> {
+  const isSw = options?.language === 'sw';
+  const maxDimension = options?.maxDimension ?? 800;
+  const quality = options?.quality ?? 0.85;
+  const preserveTransparency = Boolean(options?.preserveTransparency);
+
+  return new Promise((resolve, reject) => {
+    if (!file) {
+      reject(new Error(isSw ? 'Hakuna faili lililochaguliwa.' : 'No file selected.'));
+      return;
+    }
+
+    if (!file.type || !file.type.toLowerCase().startsWith('image/')) {
+      reject(
+        new Error(
+          isSw
+            ? 'Tafadhali chagua faili la picha pekee (JPG, PNG, au WEBP).'
+            : 'Please select a valid image file only (JPG, PNG, or WEBP).'
+        )
+      );
+      return;
+    }
+
+    if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
+      const actualMb = (file.size / (1024 * 1024)).toFixed(2);
+      reject(
+        new Error(
+          isSw
+            ? `Picha ni kubwa sana (${actualMb} MB). Kiwango cha juu kinachoruhusiwa ni ${MAX_IMAGE_UPLOAD_MB} MB.`
+            : `Image is too large (${actualMb} MB). Maximum allowed size is ${MAX_IMAGE_UPLOAD_MB} MB.`
+        )
+      );
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onerror = () => {
+      reject(new Error(isSw ? 'Imeshindwa kusoma faili la picha.' : 'Failed to read image file.'));
+    };
+    reader.onload = (ev) => {
+      const rawDataUrl = typeof ev.target?.result === 'string' ? ev.target.result : '';
+      if (!rawDataUrl) {
+        reject(new Error(isSw ? 'Picha haina maudhui sahihi.' : 'Invalid image data.'));
+        return;
+      }
+
+      const img = new Image();
+      img.onerror = () => {
+        reject(new Error(isSw ? 'Picha imeharibika au haifunguki.' : 'Image could not be decoded.'));
+      };
+      img.onload = () => {
+        let width = img.naturalWidth || img.width || maxDimension;
+        let height = img.naturalHeight || img.height || maxDimension;
+
+        if (width > height) {
+          if (width > maxDimension) {
+            height = Math.max(1, Math.round((height * maxDimension) / width));
+            width = maxDimension;
+          }
+        } else if (height > maxDimension) {
+          width = Math.max(1, Math.round((width * maxDimension) / height));
+          height = maxDimension;
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve({
+            dataUrl: rawDataUrl,
+            width,
+            height,
+            originalBytes: file.size,
+            outputBytes: file.size,
+            mimeType: file.type || 'image/jpeg',
+          });
+          return;
+        }
+
+        const keepPng = preserveTransparency && (file.type === 'image/png' || file.type === 'image/webp');
+        if (!keepPng) {
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, width, height);
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+
+        let compressedUrl = keepPng
+          ? canvas.toDataURL('image/png')
+          : canvas.toDataURL('image/jpeg', quality);
+
+        // If PNG logo is still unusually large (> 1.5MB), fall back to high-quality JPEG
+        if (keepPng && compressedUrl.length > 2 * 1024 * 1024) {
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          compressedUrl = canvas.toDataURL('image/jpeg', quality);
+        }
+
+        const approxBytes = Math.round((compressedUrl.length * 3) / 4);
+        resolve({
+          dataUrl: compressedUrl,
+          width,
+          height,
+          originalBytes: file.size,
+          outputBytes: approxBytes,
+          mimeType: compressedUrl.startsWith('data:image/png') ? 'image/png' : 'image/jpeg',
+        });
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}

@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useStore } from '../context/StoreContext';
-import { useDebounce } from '../utils/lazyWithRetry';
+import { useDebounce, processImageFileUpload } from '../utils/lazyWithRetry';
 import { sendDirectCustomEmail } from '../services/emailService';
 import { Customer, Sale, PaymentMethod } from '../types';
 import {  Search, Plus, Edit, Trash2, Users, User, Mail, Phone, ShoppingBag, X, MessageCircle, List, ChevronDown, ChevronLeft, ChevronRight, Wallet, CheckCircle, Clock, Send, Share2, AlertCircle, ExternalLink, Calendar, FileText, Landmark, ShieldAlert, Bell, AlertTriangle, RotateCcw , Smartphone } from 'lucide-react';
@@ -1204,14 +1204,22 @@ Please complete your outstanding payment at your earliest convenience. Thank you
     setIsModalOpen(true);
   };
 
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setFormData({ ...formData, passportPhoto: reader.result as string });
-      };
-      reader.readAsDataURL(file);
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const processed = await processImageFileUpload(file, {
+        maxDimension: 800,
+        quality: 0.85,
+        language: settings.language,
+      });
+      setFormData(prev => ({ ...prev, passportPhoto: processed.dataUrl }));
+    } catch (err: any) {
+      showAlert(
+        settings.language === 'sw' ? 'Kikomo cha Picha' : 'Image Upload Limit',
+        err?.message || (settings.language === 'sw' ? 'Imeshindwa kupakia picha.' : 'Failed to process image.')
+      );
     }
   };
 
@@ -1949,7 +1957,7 @@ Please complete your outstanding payment at your earliest convenience. Thank you
                                           {settings.language === 'sw' ? 'Picha ya Passport (Passport Size)' : 'Passport Size Photo'}
                                       </h5>
                                       <p className="text-xs text-gray-400 dark:text-gray-500 font-medium">
-                                          {settings.language === 'sw' ? 'Pakia picha ya mkopaji kwa ajili ya utambulisho. Muundo: JPG, PNG.' : 'Upload borrower passport photo for verification. Format: JPG, PNG.'}
+                                          {settings.language === 'sw' ? 'Pakia picha ya mkopaji kwa ajili ya utambulisho. Muundo: JPG, PNG (Max 5MB).' : 'Upload borrower passport photo for verification. Format: JPG, PNG (Max 5MB).'}
                                       </p>
                                       <div className="flex flex-wrap gap-2 justify-center sm:justify-start">
                                           <label className="cursor-pointer px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg transition-colors flex items-center gap-1.5 shadow-sm">

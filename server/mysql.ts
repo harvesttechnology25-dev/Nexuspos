@@ -620,14 +620,15 @@ export async function initMySQLTables(activePool: mysql.Pool): Promise<void> {
         \`employee_id\` VARCHAR(64) NOT NULL,
         \`employee_name\` VARCHAR(255) NOT NULL,
         \`date\` DATE NOT NULL,
-        \`check_in\` VARCHAR(20) DEFAULT NULL,
-        \`check_out\` VARCHAR(20) DEFAULT NULL,
+        \`check_in\` VARCHAR(64) DEFAULT NULL,
+        \`check_out\` VARCHAR(64) DEFAULT NULL,
         \`status\` VARCHAR(50) DEFAULT 'PRESENT',
         \`notes\` TEXT DEFAULT NULL,
         PRIMARY KEY (\`id\`, \`business_type\`),
         KEY \`idx_attendance_business\` (\`business_type\`)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
+    await activePool.query(`ALTER TABLE \`nexus_attendance\` MODIFY COLUMN \`check_in\` VARCHAR(64) DEFAULT NULL, MODIFY COLUMN \`check_out\` VARCHAR(64) DEFAULT NULL`).catch(() => {});
 
     // 15. Payroll table
     await activePool.query(`
@@ -1867,8 +1868,8 @@ async function syncRelationalTables(
             att.employeeId || att.userId || '',
             att.employeeName || '',
             formatMySQLDate(att.date) || new Date().toISOString().split('T')[0],
-            att.checkIn || att.signInTime || null,
-            att.checkOut || att.signOutTime || null,
+            att.checkIn ? String(att.checkIn).slice(0, 64) : (att.signInTime ? String(att.signInTime).slice(0, 64) : null),
+            att.checkOut ? String(att.checkOut).slice(0, 64) : (att.signOutTime ? String(att.signOutTime).slice(0, 64) : null),
             att.status || 'PRESENT',
             att.notes || null,
           ]);
@@ -2628,8 +2629,8 @@ CREATE TABLE IF NOT EXISTS \`nexus_attendance\` (
   \`employee_id\` varchar(64) NOT NULL,
   \`employee_name\` varchar(255) NOT NULL,
   \`date\` date NOT NULL,
-  \`check_in\` varchar(20) DEFAULT NULL,
-  \`check_out\` varchar(20) DEFAULT NULL,
+  \`check_in\` varchar(64) DEFAULT NULL,
+  \`check_out\` varchar(64) DEFAULT NULL,
   \`status\` varchar(50) DEFAULT 'PRESENT',
   \`notes\` text DEFAULT NULL,
   PRIMARY KEY (\`id\`, \`business_type\`, \`tenant_id\`),

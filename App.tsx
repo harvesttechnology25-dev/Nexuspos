@@ -57,8 +57,30 @@ const AppContent: React.FC = () => {
   }, [user]);
 
   const restoredPageRef = useRef<string | null>(consumeRestoredPage());
-  const [activePage, setActivePage] = useState(() => restoredPageRef.current || 'home');
-  const [viewMode, setViewMode] = useState<'LANDING' | 'APP'>(() => (restoredPageRef.current ? 'APP' : 'LANDING'));
+  const prevUserIdRef = useRef<string | null>(user?.id || null);
+  const [activePage, setActivePage] = useState(() => {
+    if (restoredPageRef.current) return restoredPageRef.current;
+    try {
+      const saved = sessionStorage.getItem('nexus_active_page');
+      if (saved) return saved;
+    } catch {}
+    return 'home';
+  });
+  const [viewMode, setViewMode] = useState<'LANDING' | 'APP'>(() => {
+    if (restoredPageRef.current) return 'APP';
+    try {
+      const explicitMode = sessionStorage.getItem('nexus_view_mode');
+      if (explicitMode === 'LANDING') return 'LANDING';
+      if (explicitMode === 'APP') return 'APP';
+      const hasSession = Boolean(
+        sessionStorage.getItem('nexus_pos_user_session') ||
+        localStorage.getItem('nexus_pos_user_session')
+      );
+      return hasSession ? 'APP' : 'LANDING';
+    } catch {
+      return 'LANDING';
+    }
+  });
   const [loginInitialMode, setLoginInitialMode] = useState<'LOGIN' | 'REGISTER'>('LOGIN');
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isMobileOpen, setIsMobileOpen] = useState(false);
@@ -176,15 +198,41 @@ const AppContent: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (!isLoading && user) {
-      if (restoredPageRef.current) {
-        setActivePage(restoredPageRef.current);
-        restoredPageRef.current = null;
-      } else {
-        setActivePage(getInitialPage());
+    if (isLoading) return;
+    if (!user) {
+      prevUserIdRef.current = null;
+      return;
+    }
+
+    const isFreshLoginOrSwitch = prevUserIdRef.current !== user.id;
+    prevUserIdRef.current = user.id;
+
+    if (restoredPageRef.current) {
+      setActivePage(restoredPageRef.current);
+      restoredPageRef.current = null;
+      setViewMode('APP');
+      try { sessionStorage.setItem('nexus_view_mode', 'APP'); } catch {}
+    } else if (isFreshLoginOrSwitch) {
+      setActivePage(getInitialPage());
+      setViewMode('APP');
+      try { sessionStorage.setItem('nexus_view_mode', 'APP'); } catch {}
+    } else {
+      try {
+        if (sessionStorage.getItem('nexus_view_mode') !== 'LANDING') {
+          setViewMode('APP');
+        }
+      } catch {
+        setViewMode('APP');
       }
     }
   }, [isLoading, user, getInitialPage]);
+
+  useEffect(() => {
+    if (!user) return;
+    try {
+      sessionStorage.setItem('nexus_active_page', activePage);
+    } catch {}
+  }, [user, activePage]);
 
   useEffect(() => {
     const handleNav = (e: any) => {
@@ -273,8 +321,16 @@ const AppContent: React.FC = () => {
   if (viewMode === 'LANDING') {
     return (
       <NexusLanding
-        onGoToPOS={() => { setLoginInitialMode('LOGIN'); setViewMode('APP'); }}
-        onGoToRegister={() => { setLoginInitialMode('REGISTER'); setViewMode('APP'); }}
+        onGoToPOS={() => {
+          setLoginInitialMode('LOGIN');
+          setViewMode('APP');
+          try { sessionStorage.setItem('nexus_view_mode', 'APP'); } catch {}
+        }}
+        onGoToRegister={() => {
+          setLoginInitialMode('REGISTER');
+          setViewMode('APP');
+          try { sessionStorage.setItem('nexus_view_mode', 'APP'); } catch {}
+        }}
         isUserLoggedIn={!!user}
       />
     );
@@ -338,7 +394,10 @@ const AppContent: React.FC = () => {
             </div>
             <div className="flex items-center space-x-2">
                 <button
-                    onClick={() => setViewMode('LANDING')}
+                    onClick={() => {
+                      setViewMode('LANDING');
+                      try { sessionStorage.setItem('nexus_view_mode', 'LANDING'); } catch {}
+                    }}
                     className="text-xs bg-blue-600/80 hover:bg-blue-600 text-white font-bold px-2.5 py-1 rounded-lg transition-colors"
                 >
                     {settings?.language === 'sw' ? 'Tovuti' : 'Home'}
@@ -354,7 +413,13 @@ const AppContent: React.FC = () => {
         <Sidebar activePage={activePage} setActivePage={setActivePage} isCollapsed={isSidebarCollapsed} toggleCollapse={() => setIsSidebarCollapsed(!isSidebarCollapsed)} isMobileOpen={isMobileOpen} closeMobileMenu={() => setIsMobileOpen(false)} />
         <div className={`transition-all duration-300 pt-16 lg:pt-0 ${isSidebarCollapsed ? 'lg:ml-20' : 'lg:ml-64 xl:ml-72'} h-screen max-h-screen flex flex-col overflow-hidden`}>
           <div className="hidden lg:block shrink-0">
-            <Header activePage={activePage} onGoToLanding={() => setViewMode('LANDING')} />
+            <Header
+              activePage={activePage}
+              onGoToLanding={() => {
+                setViewMode('LANDING');
+                try { sessionStorage.setItem('nexus_view_mode', 'LANDING'); } catch {}
+              }}
+            />
           </div>
           <div className="flex-1 p-1 sm:p-1.5 lg:p-2 min-h-0 overflow-hidden flex flex-col">
             <div 

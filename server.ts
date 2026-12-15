@@ -147,9 +147,29 @@ async function startServer() {
     console.warn("[MySQL] Initial startup connect check:", e.message);
   });
 
-  // CORS and preflight headers for preview iframe & cross-origin resilience
+  // CORS and preflight headers supporting credentialed same-origin / preview iframe sessions
   app.use((req, res, next) => {
-    res.header("Access-Control-Allow-Origin", "*");
+    const requestOrigin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
+    if (requestOrigin) {
+      let isAllowedOrigin = false;
+      try {
+        const originUrl = new URL(requestOrigin);
+        const originHost = originUrl.host.toLowerCase();
+        const reqHost = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim().toLowerCase();
+        const appUrlHost = process.env.APP_URL ? new URL(process.env.APP_URL).host.toLowerCase() : "";
+        const isLocalhost = originUrl.hostname === "localhost" || originUrl.hostname === "127.0.0.1";
+        if ((reqHost && originHost === reqHost) || (appUrlHost && originHost === appUrlHost) || isLocalhost) {
+          isAllowedOrigin = true;
+        }
+      } catch {
+        isAllowedOrigin = false;
+      }
+      if (isAllowedOrigin) {
+        res.header("Access-Control-Allow-Origin", requestOrigin);
+        res.header("Access-Control-Allow-Credentials", "true");
+        res.header("Vary", "Origin");
+      }
+    }
     res.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
     res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept, Authorization");
     if (req.method === "OPTIONS") {
@@ -246,13 +266,77 @@ async function startServer() {
     }
   }
 
+  const SESSION_COOKIE_NAME = "nexus_session";
+
+  function isHttpsRequest(req: express.Request): boolean {
+    if (req.secure) return true;
+    const xfProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
+    return xfProto === "https";
+  }
+
+  function readSessionCookie(req: express.Request): string | null {
+    const cookieHeader = req.headers.cookie;
+    if (!cookieHeader || typeof cookieHeader !== "string") return null;
+    for (const part of cookieHeader.split(";")) {
+      const idx = part.indexOf("=");
+      if (idx <= 0) continue;
+      const name = part.slice(0, idx).trim();
+      if (name === SESSION_COOKIE_NAME) {
+        try {
+          return decodeURIComponent(part.slice(idx + 1).trim());
+        } catch {
+          return part.slice(idx + 1).trim();
+        }
+      }
+    }
+    return null;
+  }
+
+  function setSessionCookie(req: express.Request, res: express.Response, token: string): void {
+    const maxAgeSec = Math.floor(AUTH_TOKEN_TTL_MS / 1000);
+    const attrs = isHttpsRequest(req)
+      ? `HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=${maxAgeSec}`
+      : `HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSec}`;
+    res.append("Set-Cookie", `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; ${attrs}`);
+  }
+
+  function clearSessionCookie(req: express.Request, res: express.Response): void {
+    const attrs = isHttpsRequest(req)
+      ? `HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=0`
+      : `HttpOnly; SameSite=Lax; Path=/; Max-Age=0`;
+    res.append("Set-Cookie", `${SESSION_COOKIE_NAME}=; ${attrs}`);
+  }
+
+  function hasValidCookieCsrf(req: express.Request): boolean {
+    if (req.headers["x-requested-with"]) return true;
+    const origin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
+    const hostHeader = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim().toLowerCase();
+    if (!origin || !hostHeader) return false;
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      return originHost === hostHeader;
+    } catch {
+      return false;
+    }
+  }
+
   app.use("/api", (req: express.Request, _res, next) => {
     const authHeader = String(req.headers.authorization || "");
     if (authHeader.toLowerCase().startsWith("bearer ")) {
       const rawToken = authHeader.slice(7).trim();
       (req as any).authUser = verifySessionToken(rawToken);
+      (req as any).authMethod = "bearer";
     } else {
-      (req as any).authUser = null;
+      const cookieToken = readSessionCookie(req);
+      const verifiedCookie = cookieToken ? verifySessionToken(cookieToken) : null;
+      const isMutating = !["GET", "HEAD", "OPTIONS"].includes(req.method.toUpperCase());
+      if (verifiedCookie && (!isMutating || hasValidCookieCsrf(req))) {
+        (req as any).authUser = verifiedCookie;
+        (req as any).authMethod = "cookie";
+      } else {
+        (req as any).authUser = null;
+        (req as any).authMethod = null;
+      }
     }
     next();
   });
@@ -1717,6 +1801,356 @@ async function startServer() {
     }
   });
 
+  // Vendor System Health: Database Diagnostics, Storage Capacity & Server Resources (Vendor ONLY)
+  app.get("/api/vendor/system-health", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    res.setHeader("Cache-Control", "no-store");
+    if (!requireVendor(req, res)) return;
+
+    const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+    const cwd = process.cwd();
+
+    const getDirectoryStats = async (dirPath: string, maxDepth = 4): Promise<{ exists: boolean; fileCount: number; totalBytes: number }> => {
+      if (!fs.existsSync(dirPath)) return { exists: false, fileCount: 0, totalBytes: 0 };
+      let fileCount = 0;
+      let totalBytes = 0;
+      const walk = async (target: string, depth: number) => {
+        if (depth > maxDepth) return;
+        let entries: fs.Dirent[];
+        try {
+          entries = await fs.promises.readdir(target, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const entry of entries) {
+          const full = path.join(target, entry.name);
+          if (entry.isDirectory()) {
+            await walk(full, depth + 1);
+          } else if (entry.isFile()) {
+            try {
+              const st = await fs.promises.stat(full);
+              fileCount += 1;
+              totalBytes += st.size || 0;
+            } catch {
+              // ignore vanished file
+            }
+          }
+        }
+      };
+      await walk(dirPath, 0);
+      return { exists: true, fileCount, totalBytes };
+    };
+
+    const readRecentDbErrors = async (): Promise<string[]> => {
+      const errLogPath = resolveConfinedFilePath(path.join(cwd, "logs"), "err.log");
+      if (!fs.existsSync(errLogPath)) return [];
+      try {
+        const st = await fs.promises.stat(errLogPath);
+        if (!st.size) return [];
+        const readSize = Math.min(st.size, 32 * 1024);
+        const startOffset = Math.max(0, st.size - readSize);
+        const handle = await fs.promises.open(errLogPath, "r");
+        try {
+          const buf = Buffer.alloc(readSize);
+          await handle.read(buf, 0, readSize, startOffset);
+          const lines = buf.toString("utf-8").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+          const matched = lines.filter(l =>
+            /mysql|transaction rolled back|er_|econnrefused|etimedout|access denied|protocol_connection_lost|pool/i.test(l)
+          );
+          const sanitized = matched.slice(-10).map(l =>
+            l
+              .replace(/(password|secret|token|authorization)\s*[:=]\s*\S+/gi, "$1=***")
+              .slice(0, 220)
+          );
+          return Array.from(new Set(sanitized)).slice(-6);
+        } finally {
+          await handle.close();
+        }
+      } catch {
+        return [];
+      }
+    };
+
+    try {
+      const [
+        mysqlStatus,
+        uploadsStats,
+        backupsStats,
+        tenantsStats,
+        logsStats,
+        recentDbErrors,
+      ] = await Promise.all([
+        getMySQLStatus(),
+        getDirectoryStats(path.join(cwd, "public", "uploads")),
+        getDirectoryStats(path.join(cwd, "backups")),
+        getDirectoryStats(path.join(cwd, "tenants")),
+        getDirectoryStats(path.join(cwd, "logs")),
+        readRecentDbErrors(),
+      ]);
+
+      // Disk storage capacity via fs.promises.statfs
+      let disk: {
+        available: boolean;
+        mountPath: string;
+        totalBytes: number;
+        usedBytes: number;
+        freeBytes: number;
+        usedPercent: number;
+      } = {
+        available: false,
+        mountPath: cwd,
+        totalBytes: 0,
+        usedBytes: 0,
+        freeBytes: 0,
+        usedPercent: 0,
+      };
+      try {
+        if (typeof (fs.promises as any).statfs === "function") {
+          const st = await (fs.promises as any).statfs(cwd);
+          const bsize = Number(st.bsize || 0);
+          const blocks = Number(st.blocks || 0);
+          const bfree = Number(st.bfree || 0);
+          const bavail = Number(st.bavail || bfree);
+          const totalBytes = blocks * bsize;
+          const freeBytes = bavail * bsize;
+          const usedBytes = Math.max(0, (blocks - bfree) * bsize);
+          const usedPercent = totalBytes > 0 ? Math.round((usedBytes / totalBytes) * 1000) / 10 : 0;
+          disk = {
+            available: totalBytes > 0,
+            mountPath: cwd,
+            totalBytes,
+            usedBytes,
+            freeBytes,
+            usedPercent,
+          };
+        }
+      } catch {
+        // leave disk.available = false
+      }
+
+      // Live MySQL deep diagnostics
+      let dbLatencyMs: number | null = null;
+      let mysqlVersion: string | null = null;
+      let dbUptimeSeconds: number | null = null;
+      let threadsConnected = 0;
+      let maxConnections = 0;
+      let abortedConnects = 0;
+      let slowQueries = 0;
+      let totalDbBytes = 0;
+      let tables: Array<{ name: string; rows: number; totalBytes: number }> = [];
+      let queryCheckError: string | null = null;
+
+      try {
+        const activePool = await getMySQLPool();
+        if (activePool) {
+          const t0 = Date.now();
+          const [verRows]: any = await activePool.query("SELECT VERSION() AS version");
+          dbLatencyMs = Date.now() - t0;
+          mysqlVersion = verRows?.[0]?.version ? String(verRows[0].version) : null;
+
+          const [statusRows]: any = await activePool.query(
+            "SHOW GLOBAL STATUS WHERE Variable_name IN ('Uptime', 'Threads_connected', 'Aborted_connects', 'Slow_queries')"
+          );
+          if (Array.isArray(statusRows)) {
+            for (const row of statusRows) {
+              const name = String(row.Variable_name || "");
+              const val = Number(row.Value || 0);
+              if (name === "Uptime") dbUptimeSeconds = val;
+              else if (name === "Threads_connected") threadsConnected = val;
+              else if (name === "Aborted_connects") abortedConnects = val;
+              else if (name === "Slow_queries") slowQueries = val;
+            }
+          }
+
+          const [varRows]: any = await activePool.query(
+            "SHOW VARIABLES WHERE Variable_name IN ('max_connections')"
+          );
+          if (Array.isArray(varRows)) {
+            for (const row of varRows) {
+              if (String(row.Variable_name || "") === "max_connections") {
+                maxConnections = Number(row.Value || 0);
+              }
+            }
+          }
+
+          const [tableRows]: any = await activePool.query(
+            `SELECT table_name AS tableName,
+                    COALESCE(table_rows, 0) AS tableRows,
+                    COALESCE(data_length, 0) + COALESCE(index_length, 0) AS totalBytes
+             FROM information_schema.TABLES
+             WHERE table_schema = ?
+             ORDER BY totalBytes DESC`,
+            [mysqlStatus.database]
+          );
+          if (Array.isArray(tableRows)) {
+            tables = tableRows.map((r: any) => ({
+              name: String(r.tableName || ""),
+              rows: Number(r.tableRows || 0),
+              totalBytes: Number(r.totalBytes || 0),
+            }));
+            totalDbBytes = tables.reduce((acc, t) => acc + t.totalBytes, 0);
+          }
+        }
+      } catch (dbCheckErr: any) {
+        queryCheckError = String(dbCheckErr?.message || "MySQL check error").slice(0, 180);
+      }
+
+      const totalMemBytes = os.totalmem();
+      const freeMemBytes = os.freemem();
+      const usedMemBytes = Math.max(0, totalMemBytes - freeMemBytes);
+      const memUsedPercent = totalMemBytes > 0 ? Math.round((usedMemBytes / totalMemBytes) * 1000) / 10 : 0;
+      const procMem = process.memoryUsage();
+
+      const alerts: Array<{
+        level: "critical" | "warning" | "info";
+        code: string;
+        titleSw: string;
+        titleEn: string;
+        detailSw: string;
+        detailEn: string;
+      }> = [];
+
+      if (!mysqlStatus.connected || queryCheckError) {
+        alerts.push({
+          level: "critical",
+          code: "MYSQL_DOWN",
+          titleSw: "Muunganisho wa MySQL Una Changamoto",
+          titleEn: "MySQL Database Connection Issue",
+          detailSw: queryCheckError || mysqlStatus.error || "Seva haiwezi kuwasiliana na MySQL kwa sasa.",
+          detailEn: queryCheckError || mysqlStatus.error || "Server cannot reach MySQL right now.",
+        });
+      }
+
+      if (dbLatencyMs !== null && dbLatencyMs > 500) {
+        alerts.push({
+          level: "warning",
+          code: "MYSQL_SLOW",
+          titleSw: `Mwitikio wa Database ni Mzito (${dbLatencyMs} ms)`,
+          titleEn: `High MySQL Latency (${dbLatencyMs} ms)`,
+          detailSw: "Kasi ya kujibu ya MySQL iko juu ya 500ms. Kagua mzigo wa CPU/Diski.",
+          detailEn: "MySQL ping latency exceeded 500ms. Check CPU/Disk load.",
+        });
+      }
+
+      if (maxConnections > 0 && threadsConnected / maxConnections >= 0.8) {
+        alerts.push({
+          level: "warning",
+          code: "MYSQL_THREADS_HIGH",
+          titleSw: `Miunganisho ya Database Inakaribia Kujaa (${threadsConnected}/${maxConnections})`,
+          titleEn: `High MySQL Connection Usage (${threadsConnected}/${maxConnections})`,
+          detailSw: "Idadi ya miunganisho hai ya MySQL inakaribia kikomo cha max_connections.",
+          detailEn: "Active MySQL connections are approaching max_connections.",
+        });
+      }
+
+      if (disk.available && disk.usedPercent >= 90) {
+        alerts.push({
+          level: "critical",
+          code: "DISK_CRITICAL",
+          titleSw: `Nafasi ya Seva Imekaribia Kujaa (${disk.usedPercent}%)`,
+          titleEn: `Server Disk Critically Full (${disk.usedPercent}%)`,
+          detailSw: "Futa backups za zamani au ongeza nafasi ya diski mapema kuepuka mfumo kukwama.",
+          detailEn: "Clean old backups or expand disk space soon to avoid downtime.",
+        });
+      } else if (disk.available && disk.usedPercent >= 75) {
+        alerts.push({
+          level: "warning",
+          code: "DISK_WARNING",
+          titleSw: `Matumizi ya Diski Yamefika ${disk.usedPercent}%`,
+          titleEn: `Disk Usage Reached ${disk.usedPercent}%`,
+          detailSw: "Endelea kufuatilia ukubwa wa backups na picha zinazopakiwa.",
+          detailEn: "Monitor backup archives and uploaded image storage.",
+        });
+      }
+
+      if (memUsedPercent >= 90) {
+        alerts.push({
+          level: "warning",
+          code: "RAM_HIGH",
+          titleSw: `RAM ya Seva Iko Juu (${memUsedPercent}%)`,
+          titleEn: `High Server RAM Usage (${memUsedPercent}%)`,
+          detailSw: "Matumizi ya kumbukumbu (RAM) yamezidi 90%.",
+          detailEn: "Server memory usage is above 90%.",
+        });
+      }
+
+      if (recentDbErrors.length > 0) {
+        alerts.push({
+          level: "warning",
+          code: "RECENT_DB_ERRORS",
+          titleSw: `Kuna Kumbukumbu ${recentDbErrors.length} za Hitilafu Kwenye Log`,
+          titleEn: `${recentDbErrors.length} Recent DB Error Entries in Log`,
+          detailSw: "Kagua sehemu ya 'Makosa ya Hivi Karibuni' hapa chini kuona kama ni ya zamani au ya sasa.",
+          detailEn: "Review the 'Recent Errors' log section below to check timestamps.",
+        });
+      }
+
+      const overallStatus = alerts.some(a => a.level === "critical")
+        ? "CRITICAL"
+        : alerts.some(a => a.level === "warning")
+          ? "WARNING"
+          : "HEALTHY";
+
+      res.json({
+        checkedAt: new Date().toISOString(),
+        overallStatus,
+        alerts,
+        database: {
+          connected: Boolean(mysqlStatus.connected && !queryCheckError),
+          host: mysqlStatus.host,
+          port: mysqlStatus.port,
+          database: mysqlStatus.database,
+          version: mysqlVersion,
+          latencyMs: dbLatencyMs,
+          uptimeSeconds: dbUptimeSeconds,
+          tableCount: mysqlStatus.tableCount,
+          totalDbBytes,
+          threadsConnected,
+          maxConnections,
+          abortedConnects,
+          slowQueries,
+          lastSync: mysqlStatus.lastSync,
+          recordCounts: mysqlStatus.recordCounts,
+          tables: tables.slice(0, 12),
+          error: queryCheckError || mysqlStatus.error || null,
+          recentLogErrors: recentDbErrors,
+        },
+        storage: {
+          disk,
+          folders: {
+            uploads: uploadsStats,
+            backups: backupsStats,
+            tenants: tenantsStats,
+            logs: logsStats,
+          },
+          imageUploadPolicy: {
+            maxUploadMb: 5,
+            maxUploadBytes: MAX_IMAGE_BYTES,
+            recommendedMaxDimensionPx: 800,
+            jpegQuality: 0.85,
+          },
+        },
+        server: {
+          platform: os.platform(),
+          nodeVersion: process.version,
+          cpuCount: os.cpus().length,
+          loadAvg1m: Math.round((os.loadavg()[0] || 0) * 100) / 100,
+          totalMemBytes,
+          usedMemBytes,
+          freeMemBytes,
+          memUsedPercent,
+          processRssBytes: procMem.rss,
+          processHeapUsedBytes: procMem.heapUsed,
+          appUptimeSeconds: Math.floor(process.uptime()),
+          osUptimeSeconds: Math.floor(os.uptime()),
+          sseClients: clients.length,
+        },
+      });
+    } catch (e: any) {
+      res.status(500).json({ error: e?.message || "Failed to inspect system health" });
+    }
+  });
+
   // Vendor Directory: List all registered Business Owners across ALL isolated tenants & partitions (Vendor ONLY)
   app.get("/api/vendor/business-owners", async (req, res) => {
     res.setHeader("Content-Type", "application/json");
@@ -2506,22 +2940,39 @@ async function startServer() {
   app.use("/uploads", express.static(UPLOADS_DIR));
   app.use("/images", express.static(path.join(process.cwd(), "public", "images")));
 
-  // Upload image endpoint (saves file & records in MySQL nexus_images scoped by tenant_id)
-  app.post("/api/images/upload", express.json({ limit: "50mb" }), async (req, res) => {
+  // Upload image endpoint (enforces Max 5MB limit & saves file + records in MySQL nexus_images scoped by tenant_id)
+  app.post("/api/images/upload", express.json({ limit: "8mb" }), async (req, res) => {
     try {
       const tenantId = resolveAuthorizedTenantId(req, res, undefined, { allowUnauthDefault: true });
       if (!tenantId) return;
-      const { title, entityType, entityId, fileName, base64Data, mimeType, dimensions } = req.body;
-      if (!base64Data) {
+      const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+      const { title, entityType, entityId, fileName, base64Data, mimeType, dimensions } = req.body || {};
+      if (!base64Data || typeof base64Data !== "string") {
         return res.status(400).json({ error: "base64Data is required" });
       }
+      if (base64Data.length > 7.5 * 1024 * 1024) {
+        return res.status(413).json({ error: "Picha ni kubwa sana. Kiwango cha juu kinachoruhusiwa ni 5MB." });
+      }
 
-      const cleanBase64 = base64Data.replace(/^data:image\/\w+;base64,/, "");
+      const dataPrefixMatch = base64Data.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,/);
+      const effectiveMime = String(dataPrefixMatch?.[1] || mimeType || "image/jpeg").toLowerCase();
+      const allowedMimes = ["image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"];
+      if (!allowedMimes.includes(effectiveMime)) {
+        return res.status(400).json({ error: "Aina ya faili haikubaliki. Pakia JPG, PNG, au WEBP pekee." });
+      }
+
+      const cleanBase64 = base64Data.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, "");
       const buffer = Buffer.from(cleanBase64, "base64");
+      if (!buffer.length) {
+        return res.status(400).json({ error: "Picha haina data sahihi." });
+      }
+      if (buffer.length > MAX_IMAGE_BYTES) {
+        return res.status(413).json({ error: "Picha imezidi kiwango cha juu cha 5MB." });
+      }
       const fileSizeKb = Math.round((buffer.length / 1024) * 100) / 100;
       
       const allowedExts = ['jpg', 'jpeg', 'png', 'webp', 'gif'];
-      const rawExt = String((mimeType || 'image/jpeg').split('/')[1] || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const rawExt = String(effectiveMime.split('/')[1] || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '');
       const fileExt = allowedExts.includes(rawExt) ? rawExt : 'jpg';
       const safeEntity = String(entityType || 'img').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'img';
       const safeName = `${safeEntity}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}.${fileExt}`;
@@ -3208,7 +3659,7 @@ async function startServer() {
         });
       }
 
-      const testUrl = `${creds.baseUrl}/api/v1/collections?external_id=NEXUS-AUTH-PING`;
+      const testUrl = `${creds.baseUrl}/api/v1/collections/00000000-0000-0000-0000-000000000000/status`;
       const safeUrl = assertSafeExternalUrl(testUrl);
       const pingRes = await fetchWithTimeout(
         safeUrl.toString(),
@@ -3227,7 +3678,7 @@ async function startServer() {
         });
       }
 
-      // 200 (empty/list) or 404 (not found for ping external_id) proves DaliPay authenticated the headers!
+      // 200 or 404 (collection uuid not found after auth passed) proves DaliPay authenticated the headers!
       if (pingRes.ok || pingRes.status === 404) {
         return res.json({
           success: true,
@@ -3238,12 +3689,12 @@ async function startServer() {
       }
 
       const rawText = await pingRes.text().catch(() => "");
-      return res.status(502).json({
+      return res.status(400).json({
         success: false,
         message: `DaliPay imerudisha HTTP ${pingRes.status}${rawText ? `: ${rawText.slice(0, 140)}` : ""}`,
       });
     } catch (e: any) {
-      res.status(502).json({
+      res.status(400).json({
         success: false,
         message: `Imeshindwa kuwasiliana na DaliPay: ${e.message}`,
       });
@@ -3427,7 +3878,7 @@ async function startServer() {
           try {
             const statusUrl = tx.uuid
               ? `${creds.baseUrl}/api/v1/collections/${encodeURIComponent(tx.uuid)}/status`
-              : `${creds.baseUrl}/api/v1/collections?external_id=${encodeURIComponent(tx.externalId || tx.reference)}`;
+              : `${creds.baseUrl}/api/v1/collections/${encodeURIComponent(tx.externalId || tx.reference)}/status`;
             const safeStatusUrl = assertSafeExternalUrl(statusUrl);
 
             const statusRes = await fetchWithTimeout(
@@ -3863,6 +4314,7 @@ async function startServer() {
       }
 
       const token = issueSessionToken(newAdminUser, newTenantId);
+      setSessionCookie(req, res, token);
       broadcastUpdate({ type: "store_updated", tenantId: newTenantId, businessType: safeBType });
 
       res.json({
@@ -5184,6 +5636,7 @@ async function startServer() {
 
       const chosen = matches[0];
       const token = issueSessionToken(chosen.safeUser, chosen.tenantId);
+      setSessionCookie(req, res, token);
       return res.json({
         success: true,
         user: chosen.safeUser,
@@ -5194,6 +5647,112 @@ async function startServer() {
     } catch (e: any) {
       res.status(500).json({ success: false, error: e.message || "Login failed" });
     }
+  });
+
+  // Restore active authenticated session after page refresh (reads verified HttpOnly session cookie or Bearer token)
+  app.get("/api/auth/session", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    res.setHeader("Cache-Control", "no-store");
+    const authUser: AuthTokenPayload | null = (req as any).authUser || null;
+    if (!authUser) {
+      return res.json({ authenticated: false });
+    }
+
+    try {
+      const ALL_SYSTEM_B_TYPES = ['RETAIL', 'CAR_WASH', 'RESTAURANT', 'PHARMACY', 'STATIONERY', 'MICROFINANCE'];
+      const targetTenant = validateTenantId(authUser.tenantId, DEFAULT_TENANT_ID);
+      const preferredBType = Array.isArray(authUser.allowedBusinessTypes) && authUser.allowedBusinessTypes.length > 0
+        ? validateBusinessType(authUser.allowedBusinessTypes[0], "RETAIL")
+        : "RETAIL";
+
+      const allPartitions = await listAllTenantPartitions();
+      const candidatePartitions = allPartitions
+        .filter((p) => p.tenantId === targetTenant)
+        .sort((a, b) => (a.businessType === preferredBType ? -1 : b.businessType === preferredBType ? 1 : 0));
+
+      let foundUser: any = null;
+      let resolvedBType = preferredBType;
+
+      for (const part of candidatePartitions) {
+        try {
+          const store = await loadCachedPartitionStore(part.businessType, part.tenantId);
+          const usersList: any[] = Array.isArray(store?.users) ? store.users : [];
+          const match = usersList.find((u: any) =>
+            (authUser.userId && String(u?.id || "") === authUser.userId) ||
+            (authUser.username && String(u?.username || "").toLowerCase().trim() === authUser.username)
+          );
+          if (match) {
+            if (match.active === false) {
+              clearSessionCookie(req, res);
+              return res.json({ authenticated: false });
+            }
+            foundUser = match;
+            resolvedBType = validateBusinessType(part.businessType, "RETAIL");
+            break;
+          }
+        } catch {
+          // try next partition
+        }
+      }
+
+      if (!foundUser) {
+        // Fallback if user was created before partition cache updated (still verified by HMAC cookie)
+        const freshToken = issueSessionToken(
+          { id: authUser.userId, username: authUser.username, role: authUser.role, allowedBusinessTypes: authUser.allowedBusinessTypes },
+          targetTenant
+        );
+        setSessionCookie(req, res, freshToken);
+        return res.json({
+          authenticated: true,
+          token: freshToken,
+          tenantId: targetTenant,
+          businessType: resolvedBType,
+          user: null,
+        });
+      }
+
+      const isVendorAccount = String(foundUser.role || "").toUpperCase() === "VENDOR" || authUser.username === "vendor";
+      const isMasterAdminAccount =
+        !isVendorAccount &&
+        String(foundUser.role || "").toUpperCase() === "ADMIN" &&
+        authUser.username === "admin" &&
+        !foundUser.businessName &&
+        !foundUser.userSubscription &&
+        targetTenant === DEFAULT_TENANT_ID;
+
+      const effectiveAllowed = isMasterAdminAccount
+        ? ALL_SYSTEM_B_TYPES
+        : (Array.isArray(foundUser.allowedBusinessTypes) && foundUser.allowedBusinessTypes.length > 0
+            ? foundUser.allowedBusinessTypes
+            : [resolvedBType]);
+
+      const { password: _omittedPassword, ...userWithoutPassword } = foundUser;
+      const safeUser = {
+        ...userWithoutPassword,
+        tenantId: targetTenant,
+        allowedBusinessTypes: effectiveAllowed,
+      };
+
+      const freshToken = issueSessionToken(safeUser, targetTenant);
+      setSessionCookie(req, res, freshToken);
+      return res.json({
+        authenticated: true,
+        token: freshToken,
+        tenantId: targetTenant,
+        businessType: resolvedBType,
+        user: safeUser,
+      });
+    } catch {
+      return res.json({ authenticated: false });
+    }
+  });
+
+  // Explicit logout clears HttpOnly session cookie
+  app.post("/api/auth/logout", (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    res.setHeader("Cache-Control", "no-store");
+    clearSessionCookie(req, res);
+    res.json({ success: true });
   });
 
   // Server-Sent Events (SSE) endpoint for active clients tracking changes
@@ -5327,6 +5886,22 @@ async function startServer() {
       networkHttpsUrls: serverIps.map(ip => `https://${ip}:${isHttpsActive ? 3000 : httpsPort}`),
       instructions: "To use POS on phones/tablets over LAN, open the HTTP URL (e.g. http://<IP>:3000) on your browser."
     });
+  });
+
+  // Ensure unmapped /api/* routes and API middleware errors always return JSON (never HTML <!DOCTYPE>)
+  app.use("/api", (_req, res) => {
+    res.status(404).json({ error: "API endpoint not found" });
+  });
+
+  app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) return next(err);
+    if (req.path.startsWith("/api")) {
+      console.error(`[API Error] ${req.method} ${req.originalUrl}:`, err?.message || err);
+      return res.status(err?.status || 500).json({
+        error: err?.message || "Internal server error",
+      });
+    }
+    return next(err);
   });
 
   // Vite middleware for development

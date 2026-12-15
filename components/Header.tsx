@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { useStore } from '../context/StoreContext';
 import { authFetch } from '../services/authSession';
 import { getEffectiveBusinessType, getBusinessModuleLabel } from '../utils/businessModules';
+import { processImageFileUpload } from '../utils/lazyWithRetry';
 import { Camera, Trash2, User as UserIcon, Upload, ChevronDown, LogOut, KeyRound, Database, Monitor, Maximize2, Minimize2, ZoomIn, ZoomOut, Laptop, Check, Sparkles, Crown, Smartphone, Globe, Building2, MapPin, Plus, Wifi, WifiOff, RefreshCw, UploadCloud } from 'lucide-react';
 
 interface HeaderProps {
@@ -230,26 +231,26 @@ export const Header: React.FC<HeaderProps> = ({ activePage, onGoToLanding }) => 
 
   const greeting = getGreeting();
 
-  // Handle uploading/saving profile image
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Handle uploading/saving profile image (Max 5MB, HD auto-compressed)
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      if (file.size > 5 * 1024 * 1024) {
-        alert(settings.language === 'sw' 
-          ? 'Faili ni kubwa sana. Kiwango cha juu ni 5MB.' 
-          : 'File is too large. Maximum size is 5MB.');
-        return;
-      }
-
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const base64String = reader.result as string;
-        updateUser({
-          ...user,
-          profileImage: base64String
-        });
-      };
-      reader.readAsDataURL(file);
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const processed = await processImageFileUpload(file, {
+        maxDimension: 800,
+        quality: 0.85,
+        language: settings.language,
+      });
+      updateUser({
+        ...user,
+        profileImage: processed.dataUrl
+      });
+    } catch (err: any) {
+      showAlert(
+        settings.language === 'sw' ? 'Kikomo cha Picha' : 'Image Upload Limit',
+        err?.message || (settings.language === 'sw' ? 'Faili ni kubwa sana. Kiwango cha juu ni 5MB.' : 'File is too large. Maximum size is 5MB.')
+      );
     }
   };
 

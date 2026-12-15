@@ -843,7 +843,8 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         try {
           const loginRes = await fetch('/api/auth/login', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
             body: JSON.stringify({
               username: user.username,
               password: overridePassword,
@@ -964,38 +965,78 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     const controller = new AbortController();
 
     const fetchStore = async () => {
-      const activeType = (activeBusinessTypeRef.current || settings?.businessType || 'RETAIL') as BusinessType;
-      const activeTenant = activeTenantIdRef.current || 'default';
+      let activeType = (activeBusinessTypeRef.current || settings?.businessType || 'RETAIL') as BusinessType;
+      let activeTenant = activeTenantIdRef.current || 'default';
 
-      // Non-default tenants & Vendor require an in-memory Bearer token when online;
-      // if offline (e.g. PWA reload without internet), keep the cached local session alive!
+      // Restore in-memory Bearer token from verified HttpOnly session cookie after page refresh
       const savedUserRole = user?.role;
-      if ((activeTenant !== 'default' || savedUserRole === UserRole.VENDOR) && !getSessionToken()) {
-        const serverUp = (typeof navigator === 'undefined' || navigator.onLine)
-          ? await checkServerReachable()
-          : false;
+      const needsToken = activeTenant !== 'default' || savedUserRole === UserRole.VENDOR || Boolean(user);
+      if (needsToken && !getSessionToken()) {
+        let sessionRestored = false;
+        let serverExplicitlyUnauth = false;
+        let networkReachable = true;
 
-        if (!serverUp) {
-          if (isMounted) {
-            setIsOnline(false);
-            setNeedsReauthToSync(true);
-            refreshSyncIndicators(activeTenant, activeType);
+        try {
+          const sessRes = await fetch('/api/auth/session', {
+            method: 'GET',
+            credentials: 'include',
+            signal: controller.signal,
+            headers: { 'Cache-Control': 'no-cache', 'X-Requested-With': 'XMLHttpRequest' },
+          });
+          if (sessRes.ok) {
+            const sessData = await sessRes.json().catch(() => null);
+            if (sessData?.authenticated && sessData?.token) {
+              setSessionToken(sessData.token);
+              sessionRestored = true;
+              if (sessData.tenantId) {
+                activeTenant = sessData.tenantId;
+                activeTenantIdRef.current = activeTenant;
+              }
+              if (sessData.businessType && !activeBusinessTypeRef.current) {
+                activeType = sessData.businessType as BusinessType;
+                activeBusinessTypeRef.current = activeType;
+              }
+              if (sessData.user && isMounted) {
+                const restoredUser: User = { ...sessData.user, tenantId: activeTenant };
+                setUser(restoredUser);
+                sessionStorage.setItem(STORAGE_PREFIX + 'user_session', JSON.stringify(restoredUser));
+                localStorage.setItem(STORAGE_PREFIX + 'user_session', JSON.stringify(restoredUser));
+              }
+            } else if (sessData && sessData.authenticated === false) {
+              serverExplicitlyUnauth = true;
+            }
+          }
+        } catch {
+          networkReachable = false;
+        }
+
+        if (!sessionRestored && (activeTenant !== 'default' || savedUserRole === UserRole.VENDOR)) {
+          const serverUp = networkReachable
+            ? ((typeof navigator === 'undefined' || navigator.onLine) ? await checkServerReachable() : false)
+            : false;
+
+          if (!serverUp) {
+            if (isMounted) {
+              setIsOnline(false);
+              setNeedsReauthToSync(true);
+              refreshSyncIndicators(activeTenant, activeType);
+              isInitialStoreLoadedRef.current = true;
+              setIsLoading(false);
+            }
+            return;
+          }
+
+          if (serverExplicitlyUnauth && isMounted) {
+            setUser(null);
+            setTempUser(null);
+            activeTenantIdRef.current = 'default';
+            sessionStorage.removeItem(STORAGE_PREFIX + 'user_session');
+            localStorage.removeItem(STORAGE_PREFIX + 'user_session');
             isInitialStoreLoadedRef.current = true;
             setIsLoading(false);
+            return;
           }
-          return;
         }
-
-        if (isMounted) {
-          setUser(null);
-          setTempUser(null);
-          activeTenantIdRef.current = 'default';
-          sessionStorage.removeItem(STORAGE_PREFIX + 'user_session');
-          localStorage.removeItem(STORAGE_PREFIX + 'user_session');
-          isInitialStoreLoadedRef.current = true;
-          setIsLoading(false);
-        }
-        return;
       }
 
       try {
@@ -1631,7 +1672,8 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       try {
           const res = await fetch('/api/auth/login', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              credentials: 'include',
+              headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
               body: JSON.stringify({
                   username: username.trim(),
                   password,
@@ -1824,6 +1866,13 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       setTempUser(null);
       sessionStorage.removeItem(STORAGE_PREFIX + 'user_session');
       localStorage.removeItem(STORAGE_PREFIX + 'user_session');
+      sessionStorage.removeItem('nexus_active_page');
+      sessionStorage.removeItem('nexus_view_mode');
+      fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      }).catch(() => {});
   };
 
   const changeInitialPassword = (password: string, chosenBusinessType?: BusinessType) => {
@@ -2664,7 +2713,8 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       try {
           const res = await fetch('/api/auth/register-business', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              credentials: 'include',
+              headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
               body: JSON.stringify(payload)
           });
           const data = await res.json();

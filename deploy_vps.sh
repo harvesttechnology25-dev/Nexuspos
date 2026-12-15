@@ -70,10 +70,12 @@ $SUDO npm install -g pm2
 
 # 4. Configure MySQL Database, Production Tuning & .env Secrets
 echo -e "\n${YELLOW}[4/7] Inasanidi MySQL Database, tuning ya Contabo na faili la .env...${NC}"
-if systemctl list-unit-files | grep -q '^mysql\.service'; then
+if [ -f /etc/init.d/mysql ] || [ -f /lib/systemd/system/mysql.service ] || [ -f /usr/lib/systemd/system/mysql.service ]; then
     DB_SERVICE="mysql"
-else
+elif [ -f /etc/init.d/mariadb ] || [ -f /lib/systemd/system/mariadb.service ] || [ -f /usr/lib/systemd/system/mariadb.service ]; then
     DB_SERVICE="mariadb"
+else
+    DB_SERVICE="mysql"
 fi
 $SUDO systemctl enable --now "$DB_SERVICE"
 
@@ -105,7 +107,11 @@ EOF
 fi
 
 if [ ! -f .env ]; then
-    cp .env.example .env
+    if [ -f .env.example ]; then
+        cp .env.example .env
+    else
+        touch .env
+    fi
     if [ -f /root/.nexus_pos_mysql.env ]; then
         while IFS='=' read -r k v; do
             [ -n "$k" ] && sed -i "s|^${k}=.*|${k}=${v}|" .env || true
@@ -189,12 +195,13 @@ chmod 600 mysql_config.json
 chmod +x "${APP_DIR}/backup_mysql.sh"
 mkdir -p "${APP_DIR}/backups"
 CRON_JOB="30 2 * * * ${APP_DIR}/backup_mysql.sh >> ${APP_DIR}/logs/mysql_backup.log 2>&1"
-(crontab -l 2>/dev/null | grep -Fv "${APP_DIR}/backup_mysql.sh"; echo "$CRON_JOB") | crontab -
+((crontab -l 2>/dev/null || true) | grep -Fv "${APP_DIR}/backup_mysql.sh" || true; echo "$CRON_JOB") | crontab -
 
 # 5. Create runtime directories, install dependencies & build production bundle
 echo -e "\n${YELLOW}[5/7] Inatengeneza mafolda ya mfumo na kujenga production bundle...${NC}"
 mkdir -p logs backups tenants public/uploads public/reports
-npm ci --include=dev || npm install --include=dev
+NODE_OPTIONS="${NODE_OPTIONS:-} --dns-result-order=ipv4first" npm ci --include=dev --no-audit --no-fund || \
+NODE_OPTIONS="${NODE_OPTIONS:-} --dns-result-order=ipv4first" npm install --include=dev --legacy-peer-deps --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=120000
 npm run build
 
 # 6. Configure Nginx Reverse Proxy & Firewall (UFW)

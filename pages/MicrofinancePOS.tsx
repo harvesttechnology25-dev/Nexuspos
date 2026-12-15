@@ -11,6 +11,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { sendDirectCustomEmail } from '../services/emailService';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { MAX_IMAGE_UPLOAD_BYTES, MAX_IMAGE_UPLOAD_MB, processImageFileUpload } from '../utils/lazyWithRetry';
 
 const getLoanStatus = (loan: Sale, threshold: number = 3) => {
   const startDate = new Date(loan.date);
@@ -270,15 +271,25 @@ const MicrofinancePOS: React.FC = () => {
     doc.save(`Mkataba_Mkopo_${loan.id}.pdf`);
   };
 
-  // Upload original template or signed loan contract
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>, field: 'loanContractFile' | 'loanSignedContractFile') => {
+  // Upload original template or signed loan contract (enforces Max 5MB & compresses scanned images)
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, field: 'loanContractFile' | 'loanSignedContractFile') => {
     if (!selectedLoanForContract) return;
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      const base64Content = reader.result as string;
+    if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
+      const actualMb = (file.size / (1024 * 1024)).toFixed(2);
+      showAlert(
+        settings.language === 'sw' ? 'Faili Kubwa Sana' : 'File Too Large',
+        settings.language === 'sw'
+          ? `Faili lina ukubwa wa ${actualMb} MB. Kiwango cha juu kinachoruhusiwa ni ${MAX_IMAGE_UPLOAD_MB} MB.`
+          : `File size is ${actualMb} MB. Maximum allowed size is ${MAX_IMAGE_UPLOAD_MB} MB.`
+      );
+      return;
+    }
+
+    const saveContractContent = (base64Content: string) => {
       const updatedLoan: Sale = {
         ...selectedLoanForContract,
         [field]: {
@@ -287,15 +298,37 @@ const MicrofinancePOS: React.FC = () => {
           uploadedAt: new Date().toISOString()
         }
       };
-      
+
       updateSale(updatedLoan);
       setSelectedLoanForContract(updatedLoan); // Update local state
       showAlert(
         settings.language === 'sw' ? 'Mkataba Umepakiwa' : 'Contract Uploaded',
-        settings.language === 'sw' 
-          ? 'Faili ya mkataba imepakiwa na kuhifadhiwa kikamilifu.' 
+        settings.language === 'sw'
+          ? 'Faili ya mkataba imepakiwa na kuhifadhiwa kikamilifu.'
           : 'The contract file was successfully uploaded and stored.'
       );
+    };
+
+    if (file.type && file.type.toLowerCase().startsWith('image/')) {
+      try {
+        const processed = await processImageFileUpload(file, {
+          maxDimension: 1200,
+          quality: 0.85,
+          language: settings.language,
+        });
+        saveContractContent(processed.dataUrl);
+      } catch (err: any) {
+        showAlert(
+          settings.language === 'sw' ? 'Hitilafu ya Picha' : 'Image Error',
+          err?.message || (settings.language === 'sw' ? 'Imeshindwa kusoma picha ya mkataba.' : 'Failed to process contract image.')
+        );
+      }
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      saveContractContent(reader.result as string);
     };
     reader.readAsDataURL(file);
   };

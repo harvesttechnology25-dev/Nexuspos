@@ -2,6 +2,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useStore } from '../context/StoreContext';
 import { authFetch } from '../services/authSession';
+import { processImageFileUpload } from '../utils/lazyWithRetry';
 import { Upload, Image as ImageIcon, Save, Check, Palette, Layout, MessageSquare, Database, Download, AlertTriangle, Trash2, Clock, Globe, Gift, Crown, ShieldCheck, History, Languages, Mail, Info, Server, ExternalLink, Grid, LayoutGrid, Moon, RotateCw, FileArchive, Store, Utensils, Pill, FileText, Car, Sparkles, Monitor, Laptop, Sliders, X, Smartphone, Zap, CheckCircle2, RefreshCw, KeyRound, Shield, Building2, MapPin, Plus, CreditCard, Lock, Eye, EyeOff } from 'lucide-react';
 import { ReportInterval, UserRole } from '../types';
 import { MySQLDatabaseManager } from '../components/MySQLDatabaseManager';
@@ -175,14 +176,23 @@ const SettingsPage: React.FC = () => {
     { id: 'sunset', name: 'Sunset', value: '#F59E0B', desc: 'Warm, inviting, and energetic.' },
   ];
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
-      if (file) {
-          const reader = new FileReader();
-          reader.onloadend = () => {
-               setFormData(prev => ({ ...prev, logoUrl: reader.result as string }));
-          };
-          reader.readAsDataURL(file);
+      e.target.value = '';
+      if (!file) return;
+      try {
+          const processed = await processImageFileUpload(file, {
+              maxDimension: 800,
+              quality: 0.85,
+              preserveTransparency: true,
+              language: settings.language,
+          });
+          setFormData(prev => ({ ...prev, logoUrl: processed.dataUrl }));
+      } catch (err: any) {
+          showAlert(
+              settings.language === 'sw' ? 'Kikomo cha Picha' : 'Image Upload Limit',
+              err?.message || (settings.language === 'sw' ? 'Imeshindwa kupakia nembo.' : 'Failed to upload logo.')
+          );
       }
   };
 
@@ -1265,6 +1275,7 @@ const SettingsPage: React.FC = () => {
                         )}
                      </div>
                      <input type="file" ref={fileInputRef} className="hidden" accept="image/*" onChange={handleFileChange} />
+                     <p className="text-[11px] text-gray-400 mt-1.5">JPG, PNG • Max 5MB (HD)</p>
                      {formData.logoUrl && (
                          <button 
                             type="button" 

@@ -2,10 +2,89 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useStore } from '../context/StoreContext';
 import { authFetch } from '../services/authSession';
-import { ShieldCheck, Calendar, Crown, Copy, Check, Store, Utensils, Pill, Printer, AlertCircle, Coins, Banknote, Car, Users, Plus, KeyRound, CreditCard, RefreshCw, Smartphone, CheckCircle2, DollarSign, ArrowUpRight, ExternalLink, Shield, Lock, Wallet, ArrowRight, Eye, EyeOff, Save, Search, Clock, XCircle, X, Building2, Mail, Send, Upload, Database, FileCode, UserPlus, Globe, MapPin, Phone, Layers, Package, Trash2, Info } from 'lucide-react';
+import { ShieldCheck, Calendar, Crown, Copy, Check, Store, Utensils, Pill, Printer, AlertCircle, Coins, Banknote, Car, Users, Plus, KeyRound, CreditCard, RefreshCw, Smartphone, CheckCircle2, DollarSign, ArrowUpRight, ExternalLink, Shield, Lock, Wallet, ArrowRight, Eye, EyeOff, Save, Search, Clock, XCircle, X, Building2, Mail, Send, Upload, Database, FileCode, UserPlus, Globe, MapPin, Phone, Layers, Package, Trash2, Info, Activity, HardDrive, Server, Cpu, AlertTriangle } from 'lucide-react';
 import { BusinessType, User, UserRole, Permission, DaliPayConfig, DaliPayTransaction, SubscriptionPlan, PackageLimitsAndFeatures, PlatformSiteInfo } from '../types';
 import { DEFAULT_SETTINGS } from '../constants';
 import { getSubscriptionPlans } from '../services/dalipayService';
+
+interface VendorSystemHealth {
+  checkedAt: string;
+  overallStatus: 'HEALTHY' | 'WARNING' | 'CRITICAL';
+  alerts: Array<{
+    level: 'critical' | 'warning' | 'info';
+    code: string;
+    titleSw: string;
+    titleEn: string;
+    detailSw: string;
+    detailEn: string;
+  }>;
+  database: {
+    connected: boolean;
+    host: string;
+    port: number;
+    database: string;
+    version: string | null;
+    latencyMs: number | null;
+    uptimeSeconds: number | null;
+    tableCount: number;
+    totalDbBytes: number;
+    threadsConnected: number;
+    maxConnections: number;
+    abortedConnects: number;
+    slowQueries: number;
+    lastSync: string | null;
+    recordCounts: {
+      products: number;
+      sales: number;
+      customers: number;
+      expenses: number;
+      users: number;
+      logs: number;
+      images: number;
+      complaints: number;
+    };
+    tables: Array<{ name: string; rows: number; totalBytes: number }>;
+    error: string | null;
+    recentLogErrors: string[];
+  };
+  storage: {
+    disk: {
+      available: boolean;
+      mountPath: string;
+      totalBytes: number;
+      usedBytes: number;
+      freeBytes: number;
+      usedPercent: number;
+    };
+    folders: {
+      uploads: { exists: boolean; fileCount: number; totalBytes: number };
+      backups: { exists: boolean; fileCount: number; totalBytes: number };
+      tenants: { exists: boolean; fileCount: number; totalBytes: number };
+      logs: { exists: boolean; fileCount: number; totalBytes: number };
+    };
+    imageUploadPolicy: {
+      maxUploadMb: number;
+      maxUploadBytes: number;
+      recommendedMaxDimensionPx: number;
+      jpegQuality: number;
+    };
+  };
+  server: {
+    platform: string;
+    nodeVersion: string;
+    cpuCount: number;
+    loadAvg1m: number;
+    totalMemBytes: number;
+    usedMemBytes: number;
+    freeMemBytes: number;
+    memUsedPercent: number;
+    processRssBytes: number;
+    processHeapUsedBytes: number;
+    appUptimeSeconds: number;
+    osUptimeSeconds: number;
+    sseClients: number;
+  };
+}
 
 interface VendorBusinessOwner {
   id: string;
@@ -45,7 +124,10 @@ const VendorPortal: React.FC = () => {
   const [keyType, setKeyType] = useState<'LIFETIME' | 'TRIAL'>('LIFETIME');
   const [isCopied, setIsCopied] = useState(false);
   const [updateFeedback, setUpdateFeedback] = useState('');
-  const [activeTab, setActiveTab] = useState<'DALIPAY' | 'OWNERS' | 'WEBSITE' | 'EMAILJS' | 'LICENSE' | 'ADMINS'>('DALIPAY');
+  const [activeTab, setActiveTab] = useState<'DALIPAY' | 'OWNERS' | 'WEBSITE' | 'EMAILJS' | 'LICENSE' | 'ADMINS' | 'SYSTEM_HEALTH'>('DALIPAY');
+  const [systemHealth, setSystemHealth] = useState<VendorSystemHealth | null>(null);
+  const [isLoadingSystemHealth, setIsLoadingSystemHealth] = useState(false);
+  const [systemHealthError, setSystemHealthError] = useState('');
 
   // Vendor DaliPay API Configuration & Subscriptions State (Official DaliPay API v1)
   const [daliPayState, setDaliPayState] = useState<DaliPayConfig>(() => ({
@@ -556,11 +638,35 @@ const VendorPortal: React.FC = () => {
       }
   }, []);
 
+  const fetchSystemHealth = useCallback(async () => {
+      setIsLoadingSystemHealth(true);
+      setSystemHealthError('');
+      try {
+          const res = await authFetch('/api/vendor/system-health', { headers: { 'Cache-Control': 'no-cache' } });
+          const rawText = await res.text();
+          let data: any = null;
+          try {
+              data = rawText ? JSON.parse(rawText) : null;
+          } catch {
+              throw new Error(`Seva imerudisha majibu yasiyo sahihi (HTTP ${res.status}).`);
+          }
+          if (!res.ok || !data) {
+              throw new Error(data?.error || `Imeshindwa kupata taarifa za afya ya mfumo (HTTP ${res.status}).`);
+          }
+          setSystemHealth(data as VendorSystemHealth);
+      } catch (e: any) {
+          setSystemHealthError(e?.message || 'Imeshindwa kupima afya ya database na storage.');
+      } finally {
+          setIsLoadingSystemHealth(false);
+      }
+  }, []);
+
   useEffect(() => {
       fetchBusinessOwners();
       fetchEmailJSConfig();
       fetchPlatformSiteAndPackages();
-  }, [fetchBusinessOwners, fetchEmailJSConfig, fetchPlatformSiteAndPackages]);
+      fetchSystemHealth();
+  }, [fetchBusinessOwners, fetchEmailJSConfig, fetchPlatformSiteAndPackages, fetchSystemHealth]);
 
   useEffect(() => {
       if (activeTab === 'DALIPAY') {
@@ -572,8 +678,10 @@ const VendorPortal: React.FC = () => {
           fetchPlatformSiteAndPackages();
       } else if (activeTab === 'EMAILJS') {
           fetchEmailJSConfig();
+      } else if (activeTab === 'SYSTEM_HEALTH') {
+          fetchSystemHealth();
       }
-  }, [activeTab, fetchDaliPayConfig, fetchTransactions, fetchBusinessOwners, fetchEmailJSConfig, fetchPlatformSiteAndPackages]);
+  }, [activeTab, fetchDaliPayConfig, fetchTransactions, fetchBusinessOwners, fetchEmailJSConfig, fetchPlatformSiteAndPackages, fetchSystemHealth]);
 
   const handleSaveDaliPay = async (e: React.FormEvent) => {
       e.preventDefault();
@@ -601,7 +709,13 @@ const VendorPortal: React.FC = () => {
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(payload)
           });
-          const cfgJson = await cfgRes.json();
+          const cfgRaw = await cfgRes.text();
+          let cfgJson: any = {};
+          try {
+              cfgJson = cfgRaw ? JSON.parse(cfgRaw) : {};
+          } catch {
+              throw new Error(`Seva imerudisha jibu lisilo JSON (HTTP ${cfgRes.status}). Hakikisha seva ya Nexus POS inafanya kazi.`);
+          }
           if (!cfgRes.ok) {
               throw new Error(cfgJson?.error || 'Imeshindwa kuhifadhi mipangilio ya DaliPay.');
           }
@@ -676,7 +790,16 @@ const VendorPortal: React.FC = () => {
                   apiUrl: 'https://app.dalipay.co.tz'
               })
           });
-          const data = await res.json();
+          const rawText = await res.text();
+          let data: any = null;
+          try {
+              data = rawText ? JSON.parse(rawText) : {};
+          } catch {
+              throw new Error(
+                  `Seva au proxy imerudisha HTML badala ya JSON (HTTP ${res.status}). ` +
+                  `Hakikisha umeingia tena (Refresh) na PM2/Nginx zinafanya kazi.`
+              );
+          }
           setIsTestingDaliPay(false);
           setDaliPayTestResult({
               success: Boolean(res.ok && data?.success),
@@ -1010,6 +1133,53 @@ const VendorPortal: React.FC = () => {
               </p>
             </div>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('SYSTEM_HEALTH')}
+            className="flex items-center gap-3 bg-slate-50 dark:bg-slate-800/80 hover:border-[#007AFF] p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 text-left transition-all cursor-pointer"
+          >
+            <div className={`p-2.5 rounded-xl ${
+              !systemHealth
+                ? 'bg-blue-50 text-blue-600 dark:bg-blue-950/50'
+                : systemHealth.overallStatus === 'CRITICAL'
+                  ? 'bg-rose-50 text-rose-600 dark:bg-rose-950/50'
+                  : systemHealth.overallStatus === 'WARNING'
+                    ? 'bg-amber-50 text-amber-600 dark:bg-amber-950/50'
+                    : 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50'
+            }`}>
+              <HardDrive className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-bold text-gray-400 uppercase">
+                  {settings.language === 'sw' ? 'Database & Seva:' : 'DB & Server:'}
+                </span>
+                <span className={`text-[11px] font-extrabold px-2 py-0.5 rounded-full ${
+                  !systemHealth
+                    ? 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200'
+                    : systemHealth.overallStatus === 'CRITICAL'
+                      ? 'bg-rose-100 text-rose-800 dark:bg-rose-900/60 dark:text-rose-300'
+                      : systemHealth.overallStatus === 'WARNING'
+                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-300'
+                        : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-300'
+                }`}>
+                  {!systemHealth
+                    ? (isLoadingSystemHealth ? 'INAPIMA...' : 'KAGUA')
+                    : systemHealth.overallStatus === 'CRITICAL'
+                      ? 'TATIZO'
+                      : systemHealth.overallStatus === 'WARNING'
+                        ? 'TAHADHARI'
+                        : 'SALAMA'}
+                </span>
+              </div>
+              <p className="text-xs font-bold text-gray-700 dark:text-gray-300 mt-0.5">
+                {systemHealth?.storage?.disk?.available
+                  ? `Disk: ${(systemHealth.storage.disk.usedBytes / (1024 ** 3)).toFixed(1)} / ${(systemHealth.storage.disk.totalBytes / (1024 ** 3)).toFixed(0)} GB (${systemHealth.storage.disk.usedPercent}%)`
+                  : (settings.language === 'sw' ? 'Bofya kuona afya ya DB & Storage' : 'Click to inspect DB & Storage')}
+              </p>
+            </div>
+          </button>
         </div>
       </div>
       
@@ -1106,6 +1276,31 @@ const VendorPortal: React.FC = () => {
           >
               <Users className="w-4 h-4" />
               <span>{settings.language === 'sw' ? 'Wasimamizi Wakuu' : 'Super Admins'}</span>
+          </button>
+
+          <button
+              onClick={() => setActiveTab('SYSTEM_HEALTH')}
+              className={`px-5 py-3 rounded-2xl font-bold text-sm transition-all flex items-center gap-2 cursor-pointer ${
+                activeTab === 'SYSTEM_HEALTH' 
+                  ? 'bg-[#007AFF] text-white shadow-md shadow-blue-500/25 ring-2 ring-[#007AFF]/20' 
+                  : 'bg-white dark:bg-slate-900 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-slate-800 border border-gray-200 dark:border-slate-800'
+              }`}
+          >
+              <Activity className="w-4 h-4" />
+              <span>{settings.language === 'sw' ? 'Afya ya Database & Storage' : 'DB Health & Storage'}</span>
+              {systemHealth && (
+                <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ml-1 ${
+                  activeTab === 'SYSTEM_HEALTH'
+                    ? 'bg-white text-[#007AFF]'
+                    : systemHealth.overallStatus === 'CRITICAL'
+                      ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300'
+                      : systemHealth.overallStatus === 'WARNING'
+                        ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
+                        : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                }`}>
+                  {systemHealth.overallStatus === 'CRITICAL' ? 'TATIZO' : systemHealth.overallStatus === 'WARNING' ? 'TAHADHARI' : 'SAWA'}
+                </span>
+              )}
           </button>
       </div>
 
@@ -3912,6 +4107,375 @@ const VendorPortal: React.FC = () => {
 
           </div>
       )}
+
+      {activeTab === 'SYSTEM_HEALTH' && (() => {
+          const isSw = settings.language === 'sw';
+          const formatSize = (bytes?: number | null) => {
+              const b = Number(bytes || 0);
+              if (!Number.isFinite(b) || b <= 0) return '0 B';
+              if (b < 1024) return `${b} B`;
+              if (b < 1024 ** 2) return `${(b / 1024).toFixed(1)} KB`;
+              if (b < 1024 ** 3) return `${(b / (1024 ** 2)).toFixed(2)} MB`;
+              return `${(b / (1024 ** 3)).toFixed(2)} GB`;
+          };
+          const formatDuration = (secs?: number | null) => {
+              const s = Math.max(0, Math.floor(Number(secs || 0)));
+              const d = Math.floor(s / 86400);
+              const h = Math.floor((s % 86400) / 3600);
+              const m = Math.floor((s % 3600) / 60);
+              if (d > 0) return `${d}d ${h}h ${m}m`;
+              if (h > 0) return `${h}h ${m}m`;
+              return `${m}m ${s % 60}s`;
+          };
+          const disk = systemHealth?.storage?.disk;
+          const folders = systemHealth?.storage?.folders;
+          const db = systemHealth?.database;
+          const srv = systemHealth?.server;
+
+          return (
+              <div className="space-y-6">
+                  {/* Top Control & Overall Health Banner */}
+                  <div className="bg-white dark:bg-slate-900 p-6 rounded-3xl border border-gray-100 dark:border-slate-800 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+                      <div className="flex items-start gap-4">
+                          <div className={`p-3.5 rounded-2xl shrink-0 ${
+                              !systemHealth
+                                  ? 'bg-blue-50 text-[#007AFF] dark:bg-blue-950/50'
+                                  : systemHealth.overallStatus === 'CRITICAL'
+                                      ? 'bg-rose-50 text-rose-600 dark:bg-rose-950/50'
+                                      : systemHealth.overallStatus === 'WARNING'
+                                          ? 'bg-amber-50 text-amber-600 dark:bg-amber-950/50'
+                                          : 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50'
+                          }`}>
+                              <Activity className="w-7 h-7" />
+                          </div>
+                          <div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                  <h2 className="text-xl font-black text-gray-900 dark:text-white">
+                                      {isSw ? 'Afya ya Database (MySQL) & Nafasi ya Seva' : 'Database (MySQL) Health & Server Storage'}
+                                  </h2>
+                                  {systemHealth && (
+                                      <span className={`text-xs font-extrabold px-3 py-1 rounded-full ${
+                                          systemHealth.overallStatus === 'CRITICAL'
+                                              ? 'bg-rose-100 text-rose-800 dark:bg-rose-900/60 dark:text-rose-200'
+                                              : systemHealth.overallStatus === 'WARNING'
+                                                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200'
+                                                  : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200'
+                                      }`}>
+                                          {systemHealth.overallStatus === 'CRITICAL'
+                                              ? (isSw ? 'KUNA TATIZO KUBWA' : 'CRITICAL ISSUE')
+                                              : systemHealth.overallStatus === 'WARNING'
+                                                  ? (isSw ? 'KUNA TAHADHARI' : 'WARNING')
+                                                  : (isSw ? 'MFUMO UKO SALAMA' : 'ALL SYSTEMS HEALTHY')}
+                                      </span>
+                                  )}
+                              </div>
+                              <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
+                                  {systemHealth
+                                      ? (isSw
+                                          ? `Ukaguzi wa mwisho: ${new Date(systemHealth.checkedAt).toLocaleString()} • Kikomo cha picha: ${systemHealth.storage.imageUploadPolicy.maxUploadMb}MB (HD ${systemHealth.storage.imageUploadPolicy.recommendedMaxDimensionPx}px)`
+                                          : `Last checked: ${new Date(systemHealth.checkedAt).toLocaleString()} • Image limit: ${systemHealth.storage.imageUploadPolicy.maxUploadMb}MB (HD ${systemHealth.storage.imageUploadPolicy.recommendedMaxDimensionPx}px)`)
+                                      : (isSw ? 'Inakusanya taarifa za MySQL na nafasi ya diski kwenye seva...' : 'Fetching live MySQL diagnostics and server disk storage...')}
+                              </p>
+                          </div>
+                      </div>
+                      <button
+                          type="button"
+                          onClick={fetchSystemHealth}
+                          disabled={isLoadingSystemHealth}
+                          className="px-5 py-3 rounded-2xl bg-[#007AFF] hover:bg-blue-600 disabled:opacity-60 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-sm cursor-pointer shrink-0"
+                      >
+                          <RefreshCw className={`w-4 h-4 ${isLoadingSystemHealth ? 'animate-spin' : ''}`} />
+                          <span>{isLoadingSystemHealth ? (isSw ? 'Inapima...' : 'Checking...') : (isSw ? 'Pima Tena Sasa' : 'Refresh Health')}</span>
+                      </button>
+                  </div>
+
+                  {systemHealthError && (
+                      <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-rose-700 dark:text-rose-300 text-sm font-semibold flex items-center gap-3">
+                          <AlertCircle className="w-5 h-5 shrink-0" />
+                          <span>{systemHealthError}</span>
+                      </div>
+                  )}
+
+                  {/* Active Alerts / Challenges */}
+                  {systemHealth && (
+                      systemHealth.alerts.length > 0 ? (
+                          <div className="space-y-3">
+                              {systemHealth.alerts.map((al, idx) => (
+                                  <div
+                                      key={`${al.code}-${idx}`}
+                                      className={`p-4 rounded-2xl border flex items-start gap-3 ${
+                                          al.level === 'critical'
+                                              ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-900/60 text-rose-900 dark:text-rose-200'
+                                              : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/60 text-amber-900 dark:text-amber-200'
+                                      }`}
+                                  >
+                                      <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
+                                      <div>
+                                          <p className="font-bold text-sm">{isSw ? al.titleSw : al.titleEn}</p>
+                                          <p className="text-xs mt-0.5 opacity-90">{isSw ? al.detailSw : al.detailEn}</p>
+                                      </div>
+                                  </div>
+                              ))}
+                          </div>
+                      ) : (
+                          <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/50 text-emerald-800 dark:text-emerald-200 text-sm font-semibold flex items-center gap-3">
+                              <CheckCircle2 className="w-5 h-5 shrink-0 text-emerald-600" />
+                              <span>
+                                  {isSw
+                                      ? 'Hongera! Hakuna changamoto yoyote iliyogunduliwa kwenye MySQL Database wala nafasi ya Seva.'
+                                      : 'All clear! No issues detected in MySQL Database or Server Disk Storage.'}
+                              </span>
+                          </div>
+                      )
+                  )}
+
+                  {systemHealth && (
+                      <>
+                          {/* 4 Main Telemetry Cards */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                              {/* Card 1: MySQL Connection & Latency */}
+                              <div className="bg-white dark:bg-slate-900 p-5 rounded-3xl border border-gray-100 dark:border-slate-800 shadow-xs space-y-3">
+                                  <div className="flex items-center justify-between">
+                                      <span className="text-xs font-bold text-gray-400 uppercase tracking-wider">
+                                          {isSw ? 'Muunganisho wa MySQL' : 'MySQL Connection'}
+                                      </span>
+                                      <Database className={`w-5 h-5 ${db?.connected ? 'text-emerald-500' : 'text-rose-500'}`} />
+                                  </div>
+                                  <div className="flex items-baseline gap-2">
+                                      <span className={`text-2xl font-black ${db?.connected ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                                          {db?.connected ? (isSw ? 'IMEUNGANISHWA' : 'CONNECTED') : (isSw ? 'IMEKATIKA' : 'DISCONNECTED')}
+                                      </span>
+                                  </div>
+                                  <div className="text-xs text-gray-500 dark:text-gray-400 space-y-1">
+                                      <p>DB: <span className="font-bold text-gray-800 dark:text-gray-200">{db?.database}</span> ({db?.host}:{db?.port})</p>
+                                      <p>{isSw ? 'Kasi ya Mwitikio' : 'Ping Latency'}: <span className="font-bold text-gray-800 dark:text-gray-200">{db?.latencyMs !== null && db?.latencyMs !== undefined ? `${db.latencyMs} ms` : '—'}</span> • v{db?.version || '—'}</p>
+                                      <p>{isSw ? 'Miunganisho Hai' : 'Active Threads'}: <span className="font-bold text-gray-800 dark:text-gray-200">{db?.threadsConnected ?? 0} / {db?.maxConnections || '—'}</span></p>
+                                  </div>
+                              </div>
+
+                              {/* Card 2: Database Size & Records */}
+                              <div className="bg-white dark:bg-slate-900 p-5 rounded-3xl border border-gray-100 dark:border-slate-800 shadow-xs space-y-3">
+                                  <div className="flex items-center justify-between">
+                                      <span className="text-xs font-bold text-gray-400 uppercase tracking-wider">
+                                          {isSw ? 'Ukubwa wa Database' : 'Database Footprint'}
+                                      </span>
+                                      <Layers className="w-5 h-5 text-[#007AFF]" />
+                                  </div>
+                                  <div className="text-2xl font-black text-gray-900 dark:text-white">
+                                      {formatSize(db?.totalDbBytes)}
+                                  </div>
+                                  <div className="text-xs text-gray-500 dark:text-gray-400 space-y-1">
+                                      <p>{isSw ? 'Jedwali' : 'Tables'}: <span className="font-bold text-gray-800 dark:text-gray-200">{db?.tableCount ?? 0}</span> • Users: <span className="font-bold text-gray-800 dark:text-gray-200">{db?.recordCounts?.users ?? 0}</span></p>
+                                      <p>Products: <span className="font-bold text-gray-800 dark:text-gray-200">{db?.recordCounts?.products ?? 0}</span> • Sales: <span className="font-bold text-gray-800 dark:text-gray-200">{db?.recordCounts?.sales ?? 0}</span></p>
+                                      <p>Images: <span className="font-bold text-gray-800 dark:text-gray-200">{db?.recordCounts?.images ?? 0}</span> • Logs: <span className="font-bold text-gray-800 dark:text-gray-200">{db?.recordCounts?.logs ?? 0}</span></p>
+                                  </div>
+                              </div>
+
+                              {/* Card 3: Server Disk Storage */}
+                              <div className="bg-white dark:bg-slate-900 p-5 rounded-3xl border border-gray-100 dark:border-slate-800 shadow-xs space-y-3">
+                                  <div className="flex items-center justify-between">
+                                      <span className="text-xs font-bold text-gray-400 uppercase tracking-wider">
+                                          {isSw ? 'Nafasi ya Seva (Disk)' : 'Server Disk Storage'}
+                                      </span>
+                                      <HardDrive className="w-5 h-5 text-indigo-500" />
+                                  </div>
+                                  {disk?.available ? (
+                                      <>
+                                          <div className="flex items-baseline justify-between gap-2">
+                                              <span className="text-2xl font-black text-gray-900 dark:text-white">
+                                                  {formatSize(disk.usedBytes)}
+                                              </span>
+                                              <span className="text-xs font-bold text-gray-500">
+                                                  / {formatSize(disk.totalBytes)} ({disk.usedPercent}%)
+                                              </span>
+                                          </div>
+                                          <div className="w-full h-2.5 bg-gray-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                                              <div
+                                                  className={`h-full rounded-full transition-all ${
+                                                      disk.usedPercent >= 90 ? 'bg-rose-500' : disk.usedPercent >= 75 ? 'bg-amber-500' : 'bg-emerald-500'
+                                                  }`}
+                                                  style={{ width: `${Math.min(100, Math.max(2, disk.usedPercent))}%` }}
+                                              />
+                                          </div>
+                                          <p className="text-xs text-gray-500 dark:text-gray-400">
+                                              {isSw ? 'Nafasi iliyobaki wazi' : 'Free space available'}: <span className="font-bold text-emerald-600 dark:text-emerald-400">{formatSize(disk.freeBytes)}</span>
+                                          </p>
+                                      </>
+                                  ) : (
+                                      <p className="text-xs text-gray-500">{isSw ? 'Taarifa za diski hazikupatikana.' : 'Disk stats unavailable.'}</p>
+                                  )}
+                              </div>
+
+                              {/* Card 4: Server RAM & Uptime */}
+                              <div className="bg-white dark:bg-slate-900 p-5 rounded-3xl border border-gray-100 dark:border-slate-800 shadow-xs space-y-3">
+                                  <div className="flex items-center justify-between">
+                                      <span className="text-xs font-bold text-gray-400 uppercase tracking-wider">
+                                          {isSw ? 'RAM & Uhai wa Seva' : 'Server RAM & Uptime'}
+                                      </span>
+                                      <Cpu className="w-5 h-5 text-violet-500" />
+                                  </div>
+                                  <div className="flex items-baseline justify-between gap-2">
+                                      <span className="text-2xl font-black text-gray-900 dark:text-white">
+                                          {formatSize(srv?.usedMemBytes)}
+                                      </span>
+                                      <span className="text-xs font-bold text-gray-500">
+                                          / {formatSize(srv?.totalMemBytes)} ({srv?.memUsedPercent ?? 0}%)
+                                      </span>
+                                  </div>
+                                  <div className="w-full h-2.5 bg-gray-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                                      <div
+                                          className={`h-full rounded-full transition-all ${
+                                              (srv?.memUsedPercent ?? 0) >= 90 ? 'bg-rose-500' : (srv?.memUsedPercent ?? 0) >= 75 ? 'bg-amber-500' : 'bg-[#007AFF]'
+                                          }`}
+                                          style={{ width: `${Math.min(100, Math.max(2, srv?.memUsedPercent ?? 0))}%` }}
+                                      />
+                                  </div>
+                                  <div className="text-xs text-gray-500 dark:text-gray-400 space-y-0.5">
+                                      <p>App Uptime: <span className="font-bold text-gray-800 dark:text-gray-200">{formatDuration(srv?.appUptimeSeconds)}</span> • CPU: {srv?.cpuCount} cores</p>
+                                      <p>Node RSS: <span className="font-bold text-gray-800 dark:text-gray-200">{formatSize(srv?.processRssBytes)}</span> • SSE: {srv?.sseClients ?? 0}</p>
+                                  </div>
+                              </div>
+                          </div>
+
+                          {/* Folder Storage Breakdown & Image Limit Policy */}
+                          <div className="bg-white dark:bg-slate-900 p-6 rounded-3xl border border-gray-100 dark:border-slate-800 shadow-xs space-y-4">
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                  <div>
+                                      <h3 className="text-base font-black text-gray-900 dark:text-white flex items-center gap-2">
+                                          <Server className="w-5 h-5 text-[#007AFF]" />
+                                          <span>{isSw ? 'Mgawanyo wa Nafasi ya Mafaili (Server Folders)' : 'Server Folder Storage Breakdown'}</span>
+                                      </h3>
+                                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                                          {isSw
+                                              ? 'Inaonyesha ukubwa halisi wa picha, backups, na data zilizohifadhiwa kwenye VPS.'
+                                              : 'Shows actual disk usage for uploaded images, automated backups, tenant caches, and logs.'}
+                                      </p>
+                                  </div>
+                                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-[#007AFF] text-xs font-extrabold">
+                                      <ShieldCheck className="w-4 h-4" />
+                                      <span>
+                                          {isSw
+                                              ? `Kikomo cha Picha: Max ${systemHealth.storage.imageUploadPolicy.maxUploadMb} MB (HD ${systemHealth.storage.imageUploadPolicy.recommendedMaxDimensionPx}px)`
+                                              : `Image Limit: Max ${systemHealth.storage.imageUploadPolicy.maxUploadMb} MB (HD ${systemHealth.storage.imageUploadPolicy.recommendedMaxDimensionPx}px)`}
+                                      </span>
+                                  </span>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                                  <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700">
+                                      <p className="text-xs font-bold text-gray-500 uppercase">{isSw ? 'Picha (Uploads)' : 'Uploaded Images'}</p>
+                                      <p className="text-lg font-black text-gray-900 dark:text-white mt-1">{formatSize(folders?.uploads?.totalBytes)}</p>
+                                      <p className="text-xs text-gray-500 mt-0.5">{folders?.uploads?.fileCount ?? 0} {isSw ? 'mafaili' : 'files'}</p>
+                                  </div>
+                                  <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700">
+                                      <p className="text-xs font-bold text-gray-500 uppercase">{isSw ? 'Backups za Mfumo' : 'Automated Backups'}</p>
+                                      <p className="text-lg font-black text-gray-900 dark:text-white mt-1">{formatSize(folders?.backups?.totalBytes)}</p>
+                                      <p className="text-xs text-gray-500 mt-0.5">{folders?.backups?.fileCount ?? 0} {isSw ? 'mafaili' : 'files'}</p>
+                                  </div>
+                                  <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700">
+                                      <p className="text-xs font-bold text-gray-500 uppercase">{isSw ? 'Data za Tenants' : 'Tenant Partitions'}</p>
+                                      <p className="text-lg font-black text-gray-900 dark:text-white mt-1">{formatSize(folders?.tenants?.totalBytes)}</p>
+                                      <p className="text-xs text-gray-500 mt-0.5">{folders?.tenants?.fileCount ?? 0} {isSw ? 'mafaili' : 'files'}</p>
+                                  </div>
+                                  <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700">
+                                      <p className="text-xs font-bold text-gray-500 uppercase">{isSw ? 'Logs za Seva' : 'Server Logs'}</p>
+                                      <p className="text-lg font-black text-gray-900 dark:text-white mt-1">{formatSize(folders?.logs?.totalBytes)}</p>
+                                      <p className="text-xs text-gray-500 mt-0.5">{folders?.logs?.fileCount ?? 0} {isSw ? 'mafaili' : 'files'}</p>
+                                  </div>
+                              </div>
+                          </div>
+
+                          {/* MySQL Tables & Recent Error Log Diagnostics */}
+                          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                              {/* Top Tables */}
+                              <div className="bg-white dark:bg-slate-900 p-6 rounded-3xl border border-gray-100 dark:border-slate-800 shadow-xs space-y-4">
+                                  <div className="flex items-center justify-between">
+                                      <h3 className="text-base font-black text-gray-900 dark:text-white flex items-center gap-2">
+                                          <Database className="w-5 h-5 text-emerald-500" />
+                                          <span>{isSw ? 'Ukubwa wa Jedwali za MySQL' : 'MySQL Table Sizes'}</span>
+                                      </h3>
+                                      <span className="text-xs font-bold text-gray-500">
+                                          {isSw ? 'MySQL Uptime' : 'DB Uptime'}: {formatDuration(db?.uptimeSeconds)}
+                                      </span>
+                                  </div>
+                                  <div className="overflow-x-auto">
+                                      <table className="w-full text-left text-xs">
+                                          <thead>
+                                              <tr className="border-b border-gray-100 dark:border-slate-800 text-gray-400 uppercase">
+                                                  <th className="py-2 pr-3">{isSw ? 'Jedwali' : 'Table'}</th>
+                                                  <th className="py-2 px-3 text-right">{isSw ? 'Rekodi (Est.)' : 'Rows'}</th>
+                                                  <th className="py-2 pl-3 text-right">{isSw ? 'Ukubwa' : 'Size'}</th>
+                                              </tr>
+                                          </thead>
+                                          <tbody className="divide-y divide-gray-100 dark:divide-slate-800/80">
+                                              {(db?.tables || []).map(tbl => (
+                                                  <tr key={tbl.name} className="text-gray-700 dark:text-gray-300">
+                                                      <td className="py-2 pr-3 font-mono font-semibold">{tbl.name}</td>
+                                                      <td className="py-2 px-3 text-right font-semibold">{tbl.rows.toLocaleString()}</td>
+                                                      <td className="py-2 pl-3 text-right font-bold">{formatSize(tbl.totalBytes)}</td>
+                                                  </tr>
+                                              ))}
+                                              {(!db?.tables || db.tables.length === 0) && (
+                                                  <tr>
+                                                      <td colSpan={3} className="py-6 text-center text-gray-400">
+                                                          {isSw ? 'Hakuna jedwali zilizopatikana.' : 'No tables found.'}
+                                                      </td>
+                                                  </tr>
+                                              )}
+                                          </tbody>
+                                      </table>
+                                  </div>
+                                  <div className="pt-2 border-t border-gray-100 dark:border-slate-800 flex flex-wrap gap-4 text-xs text-gray-500">
+                                      <span>Slow Queries: <strong className="text-gray-800 dark:text-gray-200">{db?.slowQueries ?? 0}</strong></span>
+                                      <span>Aborted Connects: <strong className="text-gray-800 dark:text-gray-200">{db?.abortedConnects ?? 0}</strong></span>
+                                      <span>Last Sync: <strong className="text-gray-800 dark:text-gray-200">{db?.lastSync ? new Date(db.lastSync).toLocaleTimeString() : '—'}</strong></span>
+                                  </div>
+                              </div>
+
+                              {/* Recent DB Error Logs */}
+                              <div className="bg-white dark:bg-slate-900 p-6 rounded-3xl border border-gray-100 dark:border-slate-800 shadow-xs space-y-4">
+                                  <div className="flex items-center justify-between">
+                                      <h3 className="text-base font-black text-gray-900 dark:text-white flex items-center gap-2">
+                                          <AlertTriangle className={`w-5 h-5 ${(db?.recentLogErrors?.length || 0) > 0 ? 'text-amber-500' : 'text-emerald-500'}`} />
+                                          <span>{isSw ? 'Makosa ya Database Kwenye Log' : 'Recent Database Log Diagnostics'}</span>
+                                      </h3>
+                                      <span className="text-xs font-bold text-gray-500">logs/err.log</span>
+                                  </div>
+
+                                  {db?.error && (
+                                      <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-xs text-rose-700 dark:text-rose-300 font-semibold">
+                                          {db.error}
+                                      </div>
+                                  )}
+
+                                  {(db?.recentLogErrors && db.recentLogErrors.length > 0) ? (
+                                      <div className="bg-slate-950 text-amber-300 rounded-2xl p-4 font-mono text-[11px] space-y-2 max-h-72 overflow-y-auto">
+                                          {db.recentLogErrors.map((line, i) => (
+                                              <div key={i} className="border-b border-slate-800 pb-1.5 last:border-none last:pb-0 break-all">
+                                                  {line}
+                                              </div>
+                                          ))}
+                                      </div>
+                                  ) : (
+                                      <div className="p-6 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-900/40 text-center space-y-2">
+                                          <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto" />
+                                          <p className="text-sm font-bold text-emerald-900 dark:text-emerald-200">
+                                              {isSw ? 'Hakuna Hitilafu za Hivi Karibuni' : 'No Recent Database Errors'}
+                                          </p>
+                                          <p className="text-xs text-emerald-700 dark:text-emerald-400">
+                                              {isSw
+                                                  ? 'Log ya makosa ya seva haina hitilafu za MySQL zilizorekodiwa hivi karibuni.'
+                                                  : 'No recent MySQL errors detected in the server error log.'}
+                                          </p>
+                                      </div>
+                                  )}
+                              </div>
+                          </div>
+                      </>
+                  )}
+              </div>
+          );
+      })()}
 
       {activeTab === 'ADMINS' && (
           <div className="bg-white p-8 rounded-3xl shadow-sm border border-gray-100">

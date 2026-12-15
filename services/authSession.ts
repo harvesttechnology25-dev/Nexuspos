@@ -30,6 +30,10 @@ export async function authFetch(input: RequestInfo | URL, init: RequestInit = {}
 
   return fetch(input, {
     ...init,
-    headers: getAuthHeaders(existingHeaders),
+    credentials: init.credentials || 'include',
+    headers: getAuthHeaders({
+      'X-Requested-With': 'XMLHttpRequest',
+      ...existingHeaders,
+    }),
   });
 }

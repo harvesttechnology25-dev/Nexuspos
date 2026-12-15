@@ -1,7 +1,7 @@
 
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useStore } from '../context/StoreContext';
-import { useDebounce } from '../utils/lazyWithRetry';
+import { useDebounce, processImageFileUpload } from '../utils/lazyWithRetry';
 import { Product } from '../types';
 import { Search, Plus, Edit, Trash2, ChevronDown, Package, ScanBarcode, X, Printer, Image as ImageIcon, AlertTriangle, Calendar, Truck, MapPin, Phone, AlertCircle, Filter, DollarSign, Scale, FileText, FileSpreadsheet, List, ChevronLeft, ChevronRight, TrendingUp, Check, CheckCircle2, Zap, Sparkles, Camera, Download, Upload, UtensilsCrossed, CupSoda, ChefHat } from 'lucide-react';
 import JsBarcode from 'jsbarcode';
@@ -1261,40 +1261,22 @@ const Inventory: React.FC = () => {
       setIsModalOpen(false);
   };
 
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
-      if (file) {
-          const reader = new FileReader();
-          reader.onload = (event) => {
-              const img = new Image();
-              img.onload = () => {
-                  const canvas = document.createElement('canvas');
-                  const MAX_DIM = 400; // Preserve aspect ratio with max 400px constraint
-                  let width = img.width;
-                  let height = img.height;
-                  if (width > height) {
-                      if (width > MAX_DIM) {
-                          height = Math.round((height * MAX_DIM) / width);
-                          width = MAX_DIM;
-                      }
-                  } else {
-                      if (height > MAX_DIM) {
-                          width = Math.round((width * MAX_DIM) / height);
-                          height = MAX_DIM;
-                      }
-                  }
-                  canvas.width = width;
-                  canvas.height = height;
-                  const ctx = canvas.getContext('2d');
-                  if (ctx) {
-                      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-                      const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
-                      setFormData(prev => ({ ...prev, imageUrl: dataUrl }));
-                  }
-              };
-              img.src = event.target?.result as string;
-          };
-          reader.readAsDataURL(file);
+      e.target.value = '';
+      if (!file) return;
+      try {
+          const processed = await processImageFileUpload(file, {
+              maxDimension: 800,
+              quality: 0.85,
+              language: settings.language,
+          });
+          setFormData(prev => ({ ...prev, imageUrl: processed.dataUrl }));
+      } catch (err: any) {
+          showAlert(
+              settings.language === 'sw' ? 'Kikomo cha Picha' : 'Image Upload Limit',
+              err?.message || (settings.language === 'sw' ? 'Imeshindwa kupakia picha.' : 'Failed to process image.')
+          );
       }
   };
 
@@ -2596,7 +2578,9 @@ const Inventory: React.FC = () => {
                                   <input type="file" className="absolute inset-0 opacity-0 cursor-pointer z-10" accept="image/*" onChange={handleImageUpload} />
                               </div>
                               <div className="text-center">
-                                  <p className="text-xs text-gray-400">Supported: JPG, PNG</p>
+                                  <p className="text-xs text-gray-400">
+                                      {isSw ? 'JPG, PNG, WEBP • Kiwango cha juu 5MB (HD)' : 'JPG, PNG, WEBP • Max 5MB (HD Auto-Compress)'}
+                                  </p>
                               </div>
                           </div>
 
