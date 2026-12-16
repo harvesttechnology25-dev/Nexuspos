@@ -11,6 +11,7 @@ import { useStore } from '../context/StoreContext';
 import { DEFAULT_SETTINGS } from '../constants';
 import { RegisterBusinessModal } from '../components/RegisterBusinessModal';
 import { SubscriptionPaymentModal } from '../components/SubscriptionPaymentModal';
+import { PWAInstallButton } from '../components/PWAInstallButton';
 import { getSubscriptionPlans, formatTZSCurrency } from '../services/dalipayService';
 import { PlatformSiteInfo, SubscriptionPlan, SubscriptionPricingConfig } from '../types';
 
@@ -307,6 +308,8 @@ export const NexusLanding: React.FC<NexusLandingProps> = ({ onGoToPOS, onGoToReg
               </button>
             </div>
 
+            <PWAInstallButton language={isSwahili ? 'sw' : 'en'} variant="navbar" />
+
             <button
               onClick={onGoToPOS}
               className="px-4 py-2.5 rounded-xl border-2 border-slate-300 hover:border-blue-600 text-slate-800 hover:text-blue-600 text-sm font-bold transition-all flex items-center gap-1.5"
@@ -405,6 +408,7 @@ export const NexusLanding: React.FC<NexusLandingProps> = ({ onGoToPOS, onGoToReg
             </button>
             
             <div className="pt-3 border-t border-slate-100 flex flex-col gap-2">
+              <PWAInstallButton language={isSwahili ? 'sw' : 'en'} variant="mobile-menu" />
               <button
                 onClick={() => {
                   setMobileMenuOpen(false);
@@ -1159,44 +1163,11 @@ export const NexusLanding: React.FC<NexusLandingProps> = ({ onGoToPOS, onGoToReg
                     : 'Manage your business from Android, iPhone, Tablet, Windows PC, or Mac. Your sales, stock, and branch records stay synced automatically in the cloud.'}
                 </p>
 
-                {/* Download Buttons */}
+                {/* Download / Install App Buttons (Real PWA Direct Install + Platform Guide) */}
                 <div className="flex flex-wrap items-center gap-3 pt-2">
-                  <a
-                    href="https://play.google.com/store"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="px-6 py-3.5 rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white font-bold text-sm flex items-center gap-3 transition-all hover:scale-105"
-                  >
-                    <Smartphone className="w-5 h-5 text-emerald-400" />
-                    <div className="text-left">
-                      <p className="text-[10px] text-slate-400 uppercase leading-none">{isSwahili ? 'Pakua Kwenye' : 'Get it on'}</p>
-                      <p className="font-bold text-xs mt-0.5">Google Play Store</p>
-                    </div>
-                  </a>
-
-                  <a
-                    href="https://apps.apple.com"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="px-6 py-3.5 rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white font-bold text-sm flex items-center gap-3 transition-all hover:scale-105"
-                  >
-                    <Apple className="w-5 h-5 text-white" />
-                    <div className="text-left">
-                      <p className="text-[10px] text-slate-400 uppercase leading-none">{isSwahili ? 'Inapatikana Kwenye' : 'Download on'}</p>
-                      <p className="font-bold text-xs mt-0.5">Apple App Store</p>
-                    </div>
-                  </a>
-
-                  <button
-                    onClick={onGoToPOS}
-                    className="px-6 py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-sm flex items-center gap-3 transition-all shadow-lg shadow-blue-600/30 hover:scale-105"
-                  >
-                    <Monitor className="w-5 h-5" />
-                    <div className="text-left">
-                      <p className="text-[10px] text-blue-200 uppercase leading-none">{isSwahili ? 'Tumia Moja kwa Moja' : 'Launch Directly'}</p>
-                      <p className="font-bold text-xs mt-0.5">Web & Desktop POS</p>
-                    </div>
-                  </button>
+                  <PWAInstallButton language={isSwahili ? 'sw' : 'en'} variant="landing-android" />
+                  <PWAInstallButton language={isSwahili ? 'sw' : 'en'} variant="landing-ios" />
+                  <PWAInstallButton language={isSwahili ? 'sw' : 'en'} variant="landing-desktop" />
                 </div>
               </div>
 

@@ -3,6 +3,7 @@ import { useStore } from '../context/StoreContext';
 import { authFetch } from '../services/authSession';
 import { getEffectiveBusinessType, getBusinessModuleLabel } from '../utils/businessModules';
 import { processImageFileUpload } from '../utils/lazyWithRetry';
+import { PWAInstallButton } from './PWAInstallButton';
 import { Camera, Trash2, User as UserIcon, Upload, ChevronDown, LogOut, KeyRound, Database, Monitor, Maximize2, Minimize2, ZoomIn, ZoomOut, Laptop, Check, Sparkles, Crown, Smartphone, Globe, Building2, MapPin, Plus, Wifi, WifiOff, RefreshCw, UploadCloud } from 'lucide-react';
 
 interface HeaderProps {
@@ -529,6 +530,9 @@ export const Header: React.FC<HeaderProps> = ({ activePage, onGoToLanding }) => 
             <span className={`w-1.5 h-1.5 rounded-full ${isMySQLConnected ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`} />
           </div>
         )}
+
+        {/* Download / Install PWA App Button (auto-hides when installed) */}
+        <PWAInstallButton language={settings.language} variant="header" />
 
         {/* Screen Fit & Zoom Controller */}
         <div className="relative" ref={screenMenuRef}>

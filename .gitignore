@@ -1,0 +1,46 @@
+# Dependencies & Build Output
+node_modules/
+dist/
+
+# Environment & Secrets (Never commit VPS credentials or private keys)
+.env
+.env.*
+!.env.example
+.session_secret
+mysql_config.json
+certs/
+
+# Runtime Data, Logs & Uploads (Prevent git pull conflicts on VPS)
+logs/
+backups/
+tenants/
+public/uploads/*
+!public/uploads/.gitkeep
+public/reports/*
+!public/reports/.gitkeep
+*.log
+db.json
+db_*.json
+nexus_settings.json
+dalipay_transactions.json
+visitor_analytics.json
+
+# AI Studio & Scratch / Patch Files
+.aistudio/
+patch_*.cjs
+fix.cjs
+fix_*.cjs
+filter_business.cjs
+restore.cjs
+run_sed.cjs
+test_*.cjs
+dummy.js
+new_block.txt
+old_block.txt
+temp.txt
+tmp.txt
+user_card.txt
+
+# OS / Editor files
+.DS_Store
+Thumbs.db

@@ -12,6 +12,7 @@ import ErrorBoundary from './components/ErrorBoundary';
 import { Menu } from 'lucide-react';
 import { Header } from './components/Header';
 import { HeaderAnnouncementMarquee } from './components/HeaderAnnouncementMarquee';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { lazyWithRetry, consumeRestoredPage } from './utils/lazyWithRetry';
 import { getEffectiveBusinessType, isModuleAllowedForBusinessType } from './utils/businessModules';
 
@@ -437,6 +438,7 @@ const AppContent: React.FC = () => {
                 </span>
             </div>
             <div className="flex items-center space-x-2">
+                <PWAInstallButton language={settings?.language || 'sw'} variant="mobile-header" />
                 <button
                     onClick={() => {
                       setViewMode('LANDING');

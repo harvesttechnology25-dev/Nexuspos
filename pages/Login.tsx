@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { BusinessType, SubscriptionPlan } from '../types';
 import { getBusinessModulePreviewLabels } from '../utils/businessModules';
+import { PWAInstallButton } from '../components/PWAInstallButton';
 
 interface LoginProps {
   onBackToLanding?: () => void;
@@ -655,6 +656,8 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
             </div>
           )}
           
+          <PWAInstallButton language={settings?.language || 'sw'} variant="header" />
+
           <div className="hidden sm:flex items-center bg-slate-100 dark:bg-slate-800 rounded-xl p-1 border border-slate-200/80 dark:border-slate-700">
             <button
               type="button"
