@@ -129,6 +129,21 @@ const VendorPortal: React.FC = () => {
   const [updateFeedback, setUpdateFeedback] = useState('');
   const [activeTab, setActiveTab] = useState<'DALIPAY' | 'OWNERS' | 'TRANSACTIONS' | 'VISITORS' | 'ANNOUNCEMENTS' | 'WEBSITE' | 'EMAILJS' | 'LICENSE' | 'ADMINS' | 'SYSTEM_HEALTH'>('DALIPAY');
   const [isAnnouncementActive, setIsAnnouncementActive] = useState<boolean>(Boolean(settings.platformAnnouncement?.enabled && settings.platformAnnouncement?.message?.trim()));
+
+  useEffect(() => {
+    let active = true;
+    authFetch('/api/announcement', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        const ann = data.announcement;
+        setIsAnnouncementActive(Boolean(ann?.enabled && ann?.message?.trim()));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
   const [systemHealth, setSystemHealth] = useState<VendorSystemHealth | null>(null);
   const [isLoadingSystemHealth, setIsLoadingSystemHealth] = useState(false);
   const [systemHealthError, setSystemHealthError] = useState('');

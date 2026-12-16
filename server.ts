@@ -1530,6 +1530,58 @@ async function startServer() {
 
   const SETTINGS_FILE = path.join(process.cwd(), "nexus_settings.json");
 
+  // Helper to validate & sanitize global vendor marquee announcement
+  function sanitizePlatformAnnouncement(raw: any, stampUpdatedAt = false) {
+    const allowedThemes = new Set(["INFO", "SUCCESS", "WARNING", "URGENT"]);
+    const allowedUnits = new Set(["SECONDS", "MINUTES", "HOURS"]);
+    const allowedSpeeds = new Set(["SLOW", "NORMAL", "FAST"]);
+
+    const cleanPlainText = (val: unknown, maxLen: number): string => {
+      if (typeof val !== "string") return "";
+      return val
+        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+        .replace(/\r?\n+/g, " • ")
+        .replace(/\s{2,}/g, " ")
+        .trim()
+        .slice(0, maxLen);
+    };
+
+    const enabled = Boolean(raw?.enabled);
+    const title = cleanPlainText(raw?.title, 80);
+    const message = cleanPlainText(raw?.message, 1000);
+    const theme = allowedThemes.has(String(raw?.theme || "").toUpperCase())
+      ? (String(raw.theme).toUpperCase() as "INFO" | "SUCCESS" | "WARNING" | "URGENT")
+      : "INFO";
+    const intervalUnit = allowedUnits.has(String(raw?.intervalUnit || "").toUpperCase())
+      ? (String(raw.intervalUnit).toUpperCase() as "SECONDS" | "MINUTES" | "HOURS")
+      : "MINUTES";
+    const rawInterval = Number(raw?.intervalValue);
+    const intervalValue = Number.isFinite(rawInterval)
+      ? Math.max(0, Math.min(1440, Math.round(rawInterval)))
+      : 0;
+    const rawDisplaySecs = Number(raw?.displayDurationSeconds);
+    const displayDurationSeconds = Number.isFinite(rawDisplaySecs)
+      ? Math.max(10, Math.min(600, Math.round(rawDisplaySecs)))
+      : 30;
+    const scrollSpeed = allowedSpeeds.has(String(raw?.scrollSpeed || "").toUpperCase())
+      ? (String(raw.scrollSpeed).toUpperCase() as "SLOW" | "NORMAL" | "FAST")
+      : "NORMAL";
+    const existingUpdatedAt =
+      typeof raw?.updatedAt === "string" && raw.updatedAt.trim() ? raw.updatedAt.trim() : undefined;
+
+    return {
+      enabled,
+      title,
+      message,
+      theme,
+      intervalValue,
+      intervalUnit,
+      displayDurationSeconds,
+      scrollSpeed,
+      updatedAt: stampUpdatedAt ? new Date().toISOString() : existingUpdatedAt || new Date().toISOString(),
+    };
+  }
+
   // Helper to read latest global settings (cached in memory for 30s to prevent repeated disk/DB hits)
   async function getGlobalServerSettings(): Promise<any | null> {
     const cached = settingsCache.get("global");
@@ -1587,6 +1639,9 @@ async function startServer() {
       requireRegistrationOtp: result.requireRegistrationOtp !== false,
       subscriptionPricing: sanitizeSubscriptionPricing(result.subscriptionPricing, undefined, resolvedTrialDays),
       platformSiteInfo: sanitizePlatformSiteInfo(result.platformSiteInfo),
+      ...(result.platformAnnouncement && typeof result.platformAnnouncement === "object"
+        ? { platformAnnouncement: sanitizePlatformAnnouncement(result.platformAnnouncement, false) }
+        : {}),
       ...(result.daliPayConfig ? { daliPayConfig: result.daliPayConfig } : {}),
       ...(result.emailConfig ? { emailConfig: result.emailConfig } : {}),
       ...(result.emailJSConfig ? { emailJSConfig: result.emailJSConfig } : {}),
@@ -1819,6 +1874,12 @@ async function startServer() {
     const mergedEmailJSConfig = mergeVendorEmailJSConfig(existing?.emailJSConfig, newSettings.emailJSConfig);
     const mergedPricing = sanitizeSubscriptionPricing(newSettings.subscriptionPricing, existing?.subscriptionPricing, clampedTrialDays);
     const mergedSiteInfo = sanitizePlatformSiteInfo(newSettings.platformSiteInfo, existing?.platformSiteInfo);
+    const mergedAnnouncement =
+      newSettings.platformAnnouncement && typeof newSettings.platformAnnouncement === "object"
+        ? sanitizePlatformAnnouncement(newSettings.platformAnnouncement, true)
+        : existing?.platformAnnouncement && typeof existing.platformAnnouncement === "object"
+          ? sanitizePlatformAnnouncement(existing.platformAnnouncement, false)
+          : undefined;
     const resolvedRequireRegistrationOtp =
       typeof newSettings.requireRegistrationOtp === "boolean"
         ? newSettings.requireRegistrationOtp
@@ -1829,6 +1890,7 @@ async function startServer() {
       requireRegistrationOtp: resolvedRequireRegistrationOtp,
       subscriptionPricing: mergedPricing,
       platformSiteInfo: mergedSiteInfo,
+      ...(mergedAnnouncement ? { platformAnnouncement: mergedAnnouncement } : {}),
       ...(mergedDaliPay ? { daliPayConfig: mergedDaliPay } : {}),
       ...(mergedEmailConfig ? { emailConfig: mergedEmailConfig } : {}),
       ...(mergedEmailJSConfig ? { emailJSConfig: mergedEmailJSConfig } : {}),
@@ -1974,56 +2036,6 @@ async function startServer() {
     }
   });
 
-  // Helper to validate & sanitize global vendor marquee announcement
-  const sanitizePlatformAnnouncement = (raw: any) => {
-    const allowedThemes = new Set(["INFO", "SUCCESS", "WARNING", "URGENT"]);
-    const allowedUnits = new Set(["SECONDS", "MINUTES", "HOURS"]);
-    const allowedSpeeds = new Set(["SLOW", "NORMAL", "FAST"]);
-
-    const cleanPlainText = (val: unknown, maxLen: number): string => {
-      if (typeof val !== "string") return "";
-      return val
-        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
-        .replace(/\r?\n+/g, " • ")
-        .replace(/\s{2,}/g, " ")
-        .trim()
-        .slice(0, maxLen);
-    };
-
-    const enabled = Boolean(raw?.enabled);
-    const title = cleanPlainText(raw?.title, 80);
-    const message = cleanPlainText(raw?.message, 1000);
-    const theme = allowedThemes.has(String(raw?.theme || "").toUpperCase())
-      ? (String(raw.theme).toUpperCase() as "INFO" | "SUCCESS" | "WARNING" | "URGENT")
-      : "INFO";
-    const intervalUnit = allowedUnits.has(String(raw?.intervalUnit || "").toUpperCase())
-      ? (String(raw.intervalUnit).toUpperCase() as "SECONDS" | "MINUTES" | "HOURS")
-      : "MINUTES";
-    const rawInterval = Number(raw?.intervalValue);
-    const intervalValue = Number.isFinite(rawInterval)
-      ? Math.max(0, Math.min(1440, Math.round(rawInterval)))
-      : 0;
-    const rawDisplaySecs = Number(raw?.displayDurationSeconds);
-    const displayDurationSeconds = Number.isFinite(rawDisplaySecs)
-      ? Math.max(10, Math.min(600, Math.round(rawDisplaySecs)))
-      : 30;
-    const scrollSpeed = allowedSpeeds.has(String(raw?.scrollSpeed || "").toUpperCase())
-      ? (String(raw.scrollSpeed).toUpperCase() as "SLOW" | "NORMAL" | "FAST")
-      : "NORMAL";
-
-    return {
-      enabled,
-      title,
-      message,
-      theme,
-      intervalValue,
-      intervalUnit,
-      displayDurationSeconds,
-      scrollSpeed,
-      updatedAt: new Date().toISOString(),
-    };
-  };
-
   // Fetch global vendor announcement (consumed by business owners' header marquee & vendor portal)
   app.get("/api/announcement", async (_req, res) => {
     res.setHeader("Content-Type", "application/json");
@@ -2047,25 +2059,26 @@ async function startServer() {
       if (!req.body || typeof req.body !== "object") {
         return res.status(400).json({ error: "Invalid announcement payload" });
       }
-      const announcement = sanitizePlatformAnnouncement(req.body);
+      const announcement = sanitizePlatformAnnouncement(req.body, true);
       if (announcement.enabled && !announcement.message) {
         return res.status(400).json({
           error: "Tafadhali andika ujumbe wa tangazo kabla ya kuliwasha (Announcement message is required when enabled).",
         });
       }
 
-      await saveGlobalServerSettings({
+      const savedPlatform = await saveGlobalServerSettings({
         platformAnnouncement: announcement,
       });
+      const persistedAnnouncement = savedPlatform?.platformAnnouncement || announcement;
 
       broadcastUpdate({
         type: "announcement_updated",
-        announcement,
+        announcement: persistedAnnouncement,
       });
 
       res.json({
         success: true,
-        announcement,
+        announcement: persistedAnnouncement,
       });
     } catch (e: any) {
       res.status(500).json({ error: e.message || "Failed to save announcement" });
