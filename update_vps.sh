@@ -35,7 +35,7 @@ if [ -f "${APP_DIR}/backup_mysql.sh" ]; then
 fi
 
 RUNTIME_FILES=()
-for f in .env mysql_config.json nexus_settings.json dalipay_transactions.json .session_secret db_*.json; do
+for f in .env mysql_config.json nexus_settings.json dalipay_transactions.json visitor_analytics.json .session_secret db_*.json; do
     if [ -e "$f" ]; then
         RUNTIME_FILES+=("$f")
     fi

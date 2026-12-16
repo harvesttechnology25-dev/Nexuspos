@@ -865,6 +865,32 @@ export async function initMySQLTables(activePool: mysql.Pool): Promise<void> {
     await ensureColumnExists(activePool, 'nexus_sales_archive', 'tenant_id', "VARCHAR(64) NOT NULL DEFAULT 'default'");
     await ensureColumnExists(activePool, 'nexus_logs_archive', 'tenant_id', "VARCHAR(64) NOT NULL DEFAULT 'default'");
 
+    // 21b. Platform Visitor Analytics table (tracks visits by continent, country, and Tanzania regions)
+    await activePool.query(`
+      CREATE TABLE IF NOT EXISTS \`nexus_visitor_logs\` (
+        \`id\` VARCHAR(64) PRIMARY KEY,
+        \`visitor_hash\` VARCHAR(64) NOT NULL,
+        \`visited_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        \`continent\` VARCHAR(50) NOT NULL DEFAULT 'Unknown',
+        \`country_code\` VARCHAR(10) DEFAULT NULL,
+        \`country_name\` VARCHAR(120) DEFAULT NULL,
+        \`region\` VARCHAR(120) DEFAULT NULL,
+        \`city\` VARCHAR(120) DEFAULT NULL,
+        \`is_tanzania\` TINYINT(1) NOT NULL DEFAULT 0,
+        \`tanzania_region\` VARCHAR(100) DEFAULT NULL,
+        \`page_path\` VARCHAR(255) DEFAULT '/',
+        \`device_type\` VARCHAR(32) DEFAULT 'desktop',
+        \`referrer\` VARCHAR(255) DEFAULT NULL,
+        \`timezone\` VARCHAR(80) DEFAULT NULL,
+        \`language\` VARCHAR(32) DEFAULT NULL,
+        KEY \`idx_visitor_date\` (\`visited_at\`),
+        KEY \`idx_visitor_continent\` (\`continent\`),
+        KEY \`idx_visitor_country\` (\`country_code\`),
+        KEY \`idx_visitor_tz_region\` (\`is_tanzania\`, \`tanzania_region\`),
+        KEY \`idx_visitor_hash_date\` (\`visitor_hash\`, \`visited_at\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `).catch(() => {});
+
     // 22. High-impact composite indexes for WHERE, JOIN, and ORDER BY hot paths
     const compositeIndexes: Array<[string, string, string]> = [
       ['nexus_sales', 'idx_sales_btype_date', '`tenant_id`, `business_type`, `date` DESC'],
@@ -3940,6 +3966,166 @@ export async function archiveOldRecords(
   }
 }
 
+export interface VisitorLogRow {
+  id: string;
+  visitorHash: string;
+  visitedAt: string;
+  continent: string;
+  countryCode: string;
+  countryName: string;
+  region: string;
+  city: string;
+  isTanzania: boolean;
+  tanzaniaRegion: string | null;
+  pagePath: string;
+  deviceType: 'desktop' | 'mobile' | 'tablet';
+  referrer?: string;
+  timezone?: string;
+  language?: string;
+}
+
+export async function insertVisitorLogToMySQL(row: VisitorLogRow): Promise<boolean> {
+  try {
+    if (!isConnected && !pool) return false;
+    const activePool = await getMySQLPool();
+    if (!activePool) return false;
+    await activePool.query(
+      `INSERT IGNORE INTO nexus_visitor_logs
+       (id, visitor_hash, visited_at, continent, country_code, country_name, region, city, is_tanzania, tanzania_region, page_path, device_type, referrer, timezone, language)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        row.id,
+        row.visitorHash,
+        formatMySQLDateTime(row.visitedAt),
+        row.continent || 'Unknown',
+        row.countryCode || null,
+        row.countryName || null,
+        row.region || null,
+        row.city || null,
+        row.isTanzania ? 1 : 0,
+        row.tanzaniaRegion || null,
+        row.pagePath || '/',
+        row.deviceType || 'desktop',
+        row.referrer || null,
+        row.timezone || null,
+        row.language || null,
+      ]
+    );
+    return true;
+  } catch (err: any) {
+    console.warn('[MySQL] insertVisitorLogToMySQL warning:', err?.message);
+    return false;
+  }
+}
+
+export async function queryVisitorLogsFromMySQL(
+  startDate?: string,
+  endDate?: string,
+  limit = 10000
+): Promise<VisitorLogRow[] | null> {
+  try {
+    if (!isConnected && !pool) return null;
+    const activePool = await getMySQLPool();
+    if (!activePool) return null;
+
+    const whereClauses: string[] = [];
+    const params: any[] = [];
+    if (startDate) {
+      whereClauses.push('visited_at >= ?');
+      params.push(formatMySQLDateTime(`${startDate}T00:00:00.000Z`));
+    }
+    if (endDate) {
+      whereClauses.push('visited_at <= ?');
+      params.push(formatMySQLDateTime(`${endDate}T23:59:59.999Z`));
+    }
+    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+    const safeLimit = Math.min(20000, Math.max(100, Math.round(Number(limit) || 10000)));
+    params.push(safeLimit);
+
+    const [rows]: any = await activePool.query(
+      `SELECT id, visitor_hash, visited_at, continent, country_code, country_name, region, city,
+              is_tanzania, tanzania_region, page_path, device_type, referrer, timezone, language
+       FROM nexus_visitor_logs
+       ${whereSql}
+       ORDER BY visited_at DESC
+       LIMIT ?`,
+      params
+    );
+
+    return (rows || []).map((r: any) => ({
+      id: String(r.id),
+      visitorHash: String(r.visitor_hash || ''),
+      visitedAt: r.visited_at ? new Date(r.visited_at).toISOString() : new Date().toISOString(),
+      continent: String(r.continent || 'Unknown'),
+      countryCode: String(r.country_code || ''),
+      countryName: String(r.country_name || 'Unknown'),
+      region: String(r.region || ''),
+      city: String(r.city || ''),
+      isTanzania: Boolean(r.is_tanzania),
+      tanzaniaRegion: r.tanzania_region ? String(r.tanzania_region) : null,
+      pagePath: String(r.page_path || '/'),
+      deviceType: (r.device_type === 'mobile' || r.device_type === 'tablet' ? r.device_type : 'desktop') as 'desktop' | 'mobile' | 'tablet',
+      referrer: r.referrer ? String(r.referrer) : undefined,
+      timezone: r.timezone ? String(r.timezone) : undefined,
+      language: r.language ? String(r.language) : undefined,
+    }));
+  } catch (err: any) {
+    console.warn('[MySQL] queryVisitorLogsFromMySQL warning:', err?.message);
+    return null;
+  }
+}
+
+export async function updateBusinessOwnerPasswordInMySQL(
+  tenantId: string,
+  businessType: string,
+  userId: string,
+  hashedPassword: string,
+  requiresPasswordChange: boolean = false
+): Promise<boolean> {
+  try {
+    if (!isConnected && !pool) return false;
+    const activePool = await getMySQLPool();
+    if (!activePool) return false;
+    const tId = normalizeTenantId(tenantId);
+    await activePool.query(
+      `UPDATE nexus_users
+       SET password = ?, requires_password_change = ?, updated_at = NOW()
+       WHERE tenant_id = ? AND business_type = ? AND id = ?`,
+      [hashedPassword, requiresPasswordChange ? 1 : 0, tId, businessType, userId]
+    );
+    return true;
+  } catch (err: any) {
+    console.warn('[MySQL] updateBusinessOwnerPasswordInMySQL warning:', err?.message);
+    return false;
+  }
+}
+
+export async function deleteBusinessOwnerUserFromMySQL(
+  tenantId: string,
+  businessType: string,
+  userId: string,
+  purgeEntireTenant: boolean = false
+): Promise<boolean> {
+  try {
+    if (!isConnected && !pool) return false;
+    const activePool = await getMySQLPool();
+    if (!activePool) return false;
+    const tId = normalizeTenantId(tenantId);
+    if (purgeEntireTenant && tId !== DEFAULT_MYSQL_TENANT_ID) {
+      await resetMySQLDatabase(undefined, tId);
+      return true;
+    }
+    await activePool.query(
+      `DELETE FROM nexus_users WHERE tenant_id = ? AND business_type = ? AND id = ?`,
+      [tId, businessType, userId]
+    );
+    return true;
+  } catch (err: any) {
+    console.warn('[MySQL] deleteBusinessOwnerUserFromMySQL warning:', err?.message);
+    return false;
+  }
+}
+
 export async function closeMySQLPool(): Promise<void> {
   if (pool) {
     try {
@@ -3952,5 +4138,6 @@ export async function closeMySQLPool(): Promise<void> {
     }
   }
 }
+
 
 

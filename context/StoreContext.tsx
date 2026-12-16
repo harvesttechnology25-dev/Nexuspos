@@ -587,6 +587,9 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const [syncError, setSyncError] = useState<string | null>(null);
   const [needsReauthToSync, setNeedsReauthToSync] = useState<boolean>(false);
   const isSyncingOfflineRef = useRef<boolean>(false);
+  const isHydratingPartitionRef = useRef<boolean>(false);
+  const pendingDeletedUserIdsRef = useRef<Set<string>>(new Set());
+  const branchEditedSinceSyncRef = useRef<boolean>(false);
   const latestStoreDataRef = useRef<any>({
     users, products, categories, units, sales, customers,
     expenses, expenseCategories, logs, returns, suppliers,
@@ -739,10 +742,19 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           emailConfig: {
             ...(prev?.emailConfig || {}),
             ...(incoming?.emailConfig || {})
-          }
+          },
+          branches:
+            Array.isArray(incoming.branches) && incoming.branches.length > 0
+              ? incoming.branches
+              : (Array.isArray(prev.branches) && prev.branches.length > 0 ? prev.branches : DEFAULT_SETTINGS.branches),
+          activeBranchId: incoming.activeBranchId || prev.activeBranchId || DEFAULT_SETTINGS.activeBranchId,
         };
         try {
           localStorage.setItem(STORAGE_PREFIX + 'settings', JSON.stringify(nextSettings));
+          const tId = nextSettings.tenantId || activeTenantIdRef.current || 'default';
+          if (tId !== 'default') {
+            localStorage.setItem(getTenantPrefix(tId) + 'settings', JSON.stringify(nextSettings));
+          }
         } catch (e) {}
         return nextSettings;
       });
@@ -753,7 +765,28 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     }
     const cleanData = sanitizeStoreForBusinessType(data, currentBType);
 
-    if (cleanData.users) setUsers(cleanData.users);
+    if (Array.isArray(cleanData.users) && cleanData.users.length > 0) {
+      setUsers(cleanData.users);
+      // Sync active logged-in user session from authoritative server user list (e.g. renewed subscription/branches)
+      setUser(prevUser => {
+        if (!prevUser) return prevUser;
+        const matched = cleanData.users.find((u: any) =>
+          (prevUser.id && u?.id === prevUser.id) ||
+          (prevUser.username && String(u?.username || '').toLowerCase().trim() === String(prevUser.username).toLowerCase().trim())
+        );
+        if (!matched) return prevUser;
+        const mergedActiveUser: User = {
+          ...prevUser,
+          ...matched,
+          tenantId: matched.tenantId || prevUser.tenantId || activeTenantIdRef.current || 'default',
+        };
+        try {
+          sessionStorage.setItem(STORAGE_PREFIX + 'user_session', JSON.stringify(mergedActiveUser));
+          localStorage.setItem(STORAGE_PREFIX + 'user_session', JSON.stringify(mergedActiveUser));
+        } catch {}
+        return mergedActiveUser;
+      });
+    }
     if (cleanData.products !== undefined) setProducts(cleanData.products);
     if (cleanData.categories !== undefined) setCategories(cleanData.categories);
     if (cleanData.units !== undefined) setUnits(cleanData.units);
@@ -772,18 +805,42 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     if (cleanData.customerComplaints !== undefined) setCustomerComplaints(cleanData.customerComplaints);
     if (cleanData.stockAdjustments !== undefined) setStockAdjustments(cleanData.stockAdjustments);
 
-    // Update lastSyncedDataRef to match incoming state to prevent immediate echo back
+    // Update lastSyncedDataRef with full merged snapshot shape so incoming server data never triggers an echo POST /api/store
     try {
-      lastSyncedDataRef.current = JSON.stringify(cleanData);
+      const mergedSnapshot = sanitizeStoreForBusinessType(
+        {
+          ...latestStoreDataRef.current,
+          ...cleanData,
+          users: Array.isArray(cleanData.users) && cleanData.users.length > 0 ? cleanData.users : latestStoreDataRef.current.users,
+          settings: cleanData.settings
+            ? {
+                ...latestStoreDataRef.current.settings,
+                ...cleanData.settings,
+                branches:
+                  Array.isArray(cleanData.settings.branches) && cleanData.settings.branches.length > 0
+                    ? cleanData.settings.branches
+                    : latestStoreDataRef.current.settings?.branches,
+              }
+            : latestStoreDataRef.current.settings,
+        },
+        currentBType
+      );
+      lastSyncedDataRef.current = JSON.stringify(mergedSnapshot);
     } catch (e) {}
   };
 
-  const pullPartitionFromServer = async (targetType: BusinessType, overrideTenantId?: string) => {
+  const pullPartitionFromServer = async (
+    targetType: BusinessType,
+    overrideTenantId?: string,
+    options?: { forceServerTruth?: boolean }
+  ): Promise<boolean> => {
     const tId = overrideTenantId || activeTenantIdRef.current || 'default';
-    if (readSyncMeta(tId, targetType).dirty) {
+    const forceTruth = Boolean(options?.forceServerTruth);
+    if (!forceTruth && readSyncMeta(tId, targetType).dirty) {
       await syncOfflineChangesNow();
-      return;
+      return true;
     }
+    isHydratingPartitionRef.current = true;
     try {
       const response = await authFetch('/api/store?bType=' + encodeURIComponent(targetType) + '&tenantId=' + encodeURIComponent(tId), {
         headers: { 'Cache-Control': 'no-cache' }
@@ -794,20 +851,27 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         activeTenantIdRef.current = 'default';
         sessionStorage.removeItem(STORAGE_PREFIX + 'user_session');
         localStorage.removeItem(STORAGE_PREFIX + 'user_session');
-        return;
+        return false;
       }
       if (response.ok) {
         setIsOnline(true);
         const etag = response.headers.get('ETag');
         if (etag) storeEtagRef.current = etag;
         const data = await response.json();
-        if (data && typeof data === 'object' && !readSyncMeta(tId, targetType).dirty) {
+        if (data && typeof data === 'object' && (forceTruth || !readSyncMeta(tId, targetType).dirty)) {
           applyStoreData(data, targetType);
+          return true;
         }
       }
+      return false;
     } catch (err) {
       setIsOnline(false);
       console.warn(`Partition pull for ${tId}/${targetType} fell back to local storage.`, err);
+      return false;
+    } finally {
+      setTimeout(() => {
+        isHydratingPartitionRef.current = false;
+      }, 450);
     }
   };
 
@@ -901,14 +965,20 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       const cleanStore = sanitizeStoreForBusinessType(snapshot, currentBType);
       const meta = readSyncMeta(currentTenant, currentBType);
 
+      const branchWasEdited = branchEditedSinceSyncRef.current;
+      const syncHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Client-Id': clientIdRef.current,
+      };
+      if (branchWasEdited) {
+        syncHeaders['X-Branch-Edited'] = '1';
+      }
+
       const res = await authFetch(
         '/api/store/sync-offline?bType=' + encodeURIComponent(currentBType) + '&tenantId=' + encodeURIComponent(currentTenant),
         {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Client-Id': clientIdRef.current,
-          },
+          headers: syncHeaders,
           body: JSON.stringify({
             data: cleanStore,
             bType: currentBType,
@@ -934,6 +1004,8 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
       const json = await res.json();
       if (json.etag) storeEtagRef.current = json.etag;
+      if (branchWasEdited) branchEditedSinceSyncRef.current = false;
+      pendingDeletedUserIdsRef.current.clear();
       if (json.mergedStore && typeof json.mergedStore === 'object') {
         applyStoreData(json.mergedStore, currentBType);
       } else {
@@ -1452,8 +1524,8 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     };
     window.addEventListener('pagehide', handlePageHide);
 
-    // 2. Only push to server if initial store load has finished
-    if (!isInitialStoreLoadedRef.current || isLoading) {
+    // 2. Only push to server if initial store load has finished and partition is not currently hydrating
+    if (!isInitialStoreLoadedRef.current || isLoading || isHydratingPartitionRef.current) {
       return () => {
         clearTimeout(localSaveId);
         window.removeEventListener('pagehide', handlePageHide);
@@ -1462,6 +1534,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
     const controller = new AbortController();
     const debounceId = setTimeout(async () => {
+      if (isHydratingPartitionRef.current) return;
       const currentTenant = activeTenantIdRef.current || 'default';
       const cleanStore = sanitizeStoreForBusinessType(dataToSave, currentBType);
       const dataStr = JSON.stringify(cleanStore);
@@ -1480,18 +1553,30 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         return;
       }
 
+      const deletedUserIds = Array.from(pendingDeletedUserIdsRef.current);
+      const branchWasEdited = branchEditedSinceSyncRef.current;
+      const postHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Client-Id': clientIdRef.current,
+      };
+      if (deletedUserIds.length > 0) {
+        postHeaders['X-Deleted-User-Ids'] = deletedUserIds.join(',');
+      }
+      if (branchWasEdited) {
+        postHeaders['X-Branch-Edited'] = '1';
+      }
+
       try {
         const res = await authFetch('/api/store?bType=' + encodeURIComponent(currentBType) + '&tenantId=' + encodeURIComponent(currentTenant), {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Client-Id': clientIdRef.current
-          },
+          headers: postHeaders,
           body: dataStr,
           signal: controller.signal
         });
         if (res.ok) {
           lastSyncedDataRef.current = dataStr;
+          deletedUserIds.forEach(id => pendingDeletedUserIdsRef.current.delete(id));
+          if (branchWasEdited) branchEditedSinceSyncRef.current = false;
           const resEtag = res.headers.get('ETag');
           if (resEtag) storeEtagRef.current = resEtag;
           const nowIso = new Date().toISOString();
@@ -1724,8 +1809,23 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                   const enforcedBranchId = userBranchIds.length > 0 && !userBranchIds.includes(settings.activeBranchId || '')
                     ? userBranchIds[0]
                     : undefined;
+                  const savedTenantSettingsRaw = resolvedTenantId !== 'default' ? localStorage.getItem(getTenantPrefix(resolvedTenantId) + 'settings') : null;
+                  let tenantSettingsObj: Partial<SystemSettings> = {};
+                  if (savedTenantSettingsRaw) {
+                    try { tenantSettingsObj = JSON.parse(savedTenantSettingsRaw); } catch {}
+                  }
+                  const savedTenantUsersRaw = resolvedTenantId !== 'default' ? localStorage.getItem(getTenantPrefix(resolvedTenantId) + 'users') : null;
+                  let cachedTenantUsers: User[] | null = null;
+                  if (savedTenantUsersRaw) {
+                    try {
+                      const parsed = JSON.parse(savedTenantUsersRaw);
+                      if (Array.isArray(parsed) && parsed.length > 0) cachedTenantUsers = parsed;
+                    } catch {}
+                  }
+
                   const newSettings: SystemSettings = {
                       ...settings,
+                      ...tenantSettingsObj,
                       tenantId: resolvedTenantId,
                       businessType: targetBType,
                       ...(isMasterAdmin
@@ -1736,11 +1836,23 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                       ...(enforcedBranchId ? { activeBranchId: enforcedBranchId } : {}),
                   };
                   const tenantChanged = resolvedTenantId !== (activeTenantIdRef.current || 'default');
+                  // Lock auto-save BEFORE mutating state so login never pushes partial [owner]/default-branch data over server
+                  isHydratingPartitionRef.current = true;
                   activeTenantIdRef.current = resolvedTenantId;
                   activeBusinessTypeRef.current = targetBType;
                   storeEtagRef.current = null;
                   setSettings(newSettings);
-                  setUsers(prev => tenantChanged ? [u] : (prev.some(x => x.id === u.id) ? prev.map(x => x.id === u.id ? u : x) : [...prev, u]));
+                  setUsers(prev => {
+                    if (tenantChanged) {
+                      if (cachedTenantUsers) {
+                        return cachedTenantUsers.some(x => x.id === u.id)
+                          ? cachedTenantUsers.map(x => x.id === u.id ? u : x)
+                          : [...cachedTenantUsers, u];
+                      }
+                      return [u];
+                    }
+                    return prev.some(x => x.id === u.id) ? prev.map(x => x.id === u.id ? u : x) : [...prev, u];
+                  });
                   setUser(u);
                   setTempUser(null);
                   localStorage.setItem(STORAGE_PREFIX + 'settings', JSON.stringify(newSettings));
@@ -1764,7 +1876,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                       applyStoreData(bData, targetBType);
                   }
                   refreshSyncIndicators(resolvedTenantId, targetBType);
-                  pullPartitionFromServer(targetBType, resolvedTenantId);
+                  await pullPartitionFromServer(targetBType, resolvedTenantId);
                   return { success: true, requireChange: false };
               }
           } else if (res.status === 401 && res.headers.get('X-Auth-Checked') === '1') {
@@ -1859,6 +1971,9 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       if (!force && user) {
           logAction('AUTH', `User logged out: ${user.username}`, user);
       }
+      isHydratingPartitionRef.current = false;
+      branchEditedSinceSyncRef.current = false;
+      pendingDeletedUserIdsRef.current.clear();
       setSessionToken(null);
       setNeedsReauthToSync(false);
       activeTenantIdRef.current = 'default';
@@ -1951,13 +2066,20 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   const updateUser = (updatedUser: User) => {
-      setUsers(prev => prev.map(u => u.id === updatedUser.id ? updatedUser : u));
-      if (user && user.id === updatedUser.id) {
-          setUser(updatedUser);
-          sessionStorage.setItem(STORAGE_PREFIX + 'user_session', JSON.stringify(updatedUser));
-          localStorage.setItem(STORAGE_PREFIX + 'user_session', JSON.stringify(updatedUser));
+      const activeTenant = updatedUser.tenantId || activeTenantIdRef.current || 'default';
+      const scopedUser: User = { ...updatedUser, tenantId: activeTenant };
+      setUsers(prev => prev.map(u => u.id === scopedUser.id ? scopedUser : u));
+      if (user && user.id === scopedUser.id) {
+          setUser(scopedUser);
+          sessionStorage.setItem(STORAGE_PREFIX + 'user_session', JSON.stringify(scopedUser));
+          localStorage.setItem(STORAGE_PREFIX + 'user_session', JSON.stringify(scopedUser));
       }
-      if (tempUser && tempUser.id === updatedUser.id) setTempUser(updatedUser);
+      if (tempUser && tempUser.id === scopedUser.id) setTempUser(scopedUser);
+      authFetch('/api/admin/users/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'UPDATE', tenantId: activeTenant, user: scopedUser })
+      }).catch(() => {});
   };
 
   const deleteUser = (id: string) => {
@@ -1972,9 +2094,16 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           );
           return;
       }
-      markOfflineDirty(activeTenantIdRef.current || 'default', activeBusinessTypeRef.current || settings.businessType || 'RETAIL', 'users', id);
+      const activeTenant = activeTenantIdRef.current || 'default';
+      pendingDeletedUserIdsRef.current.add(id);
+      markOfflineDirty(activeTenant, activeBusinessTypeRef.current || settings.businessType || 'RETAIL', 'users', id);
       setUsers(prev => prev.filter(user => user.id !== id));
       logAction('USER_MGMT', `Deleted user: ${u?.username || id}`);
+      authFetch('/api/admin/users/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'DELETE', tenantId: activeTenant, user: u })
+      }).catch(() => {});
   };
 
   const resetPassword = (id: string) => {
@@ -2534,7 +2663,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       if (newType !== oldType) {
           // 1. Immediately persist current state to oldType partition
           const currentData = {
-              products, categories, units, sales, customers, customerComplaints, expenses, expenseCategories,
+              users, products, categories, units, sales, customers, customerComplaints, expenses, expenseCategories,
               returns, suppliers, purchaseOrders, returnPurchaseOrders, stockAdjustments,
               employees, payrollRecords, attendanceRecords, logs, settings
           };
@@ -2806,6 +2935,17 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   const renewSubscriptionWithDaliPay = async (reference: string, plan: SubscriptionPlan, amount: number) => {
       try {
+          const currentBType = (activeBusinessTypeRef.current || settings.businessType || 'RETAIL') as BusinessType;
+          const currentTenant = activeTenantIdRef.current || settings.tenantId || user?.tenantId || 'default';
+
+          // Server already ran applySubscriptionRenewal() on completed payment — pull authoritative partition FIRST
+          // so we get the renewed subscription together with all real staff/cashiers and edited branches without clobbering server!
+          const pulled = await pullPartitionFromServer(currentBType, currentTenant, { forceServerTruth: true });
+          if (pulled) {
+              return true;
+          }
+
+          // Fallback ONLY if server pull was unreachable: update subscription locally without wiping users/branches
           const daysToAdd = plan === 'ANNUAL' ? 365 : plan === 'SEMI_ANNUAL' ? 180 : plan === 'QUARTERLY' ? 90 : 30;
           let baseDate = new Date();
           if (settings?.subscription?.expiryDate) {
@@ -2894,6 +3034,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   const addBranch = (branchData: Omit<Branch, 'id' | 'createdAt'>): Branch => {
+    branchEditedSinceSyncRef.current = true;
     const newBranch: Branch = {
       ...branchData,
       id: 'branch_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
@@ -2920,6 +3061,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   const updateBranch = (id: string, updates: Partial<Branch>) => {
+    branchEditedSinceSyncRef.current = true;
     const updatedBranches = branches.map(b => {
       if (b.id === id) {
         return { ...b, ...updates };
@@ -2952,6 +3094,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       );
       return false;
     }
+    branchEditedSinceSyncRef.current = true;
     const remaining = branches.filter(b => b.id !== id);
     const nextActive = activeBranchId === id ? remaining[0].id : activeBranchId;
     updateSettings({
@@ -2970,6 +3113,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const setMainBranch = (id: string) => {
     const target = branches.find(b => b.id === id);
     if (!target) return;
+    branchEditedSinceSyncRef.current = true;
     const updatedBranches = branches.map(b => ({
       ...b,
       isMain: b.id === id

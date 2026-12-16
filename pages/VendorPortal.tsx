@@ -2,10 +2,12 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useStore } from '../context/StoreContext';
 import { authFetch } from '../services/authSession';
-import { ShieldCheck, Calendar, Crown, Copy, Check, Store, Utensils, Pill, Printer, AlertCircle, Coins, Banknote, Car, Users, Plus, KeyRound, CreditCard, RefreshCw, Smartphone, CheckCircle2, DollarSign, ArrowUpRight, ExternalLink, Shield, Lock, Wallet, ArrowRight, Eye, EyeOff, Save, Search, Clock, XCircle, X, Building2, Mail, Send, Upload, Database, FileCode, UserPlus, Globe, MapPin, Phone, Layers, Package, Trash2, Info, Activity, HardDrive, Server, Cpu, AlertTriangle } from 'lucide-react';
+import { ShieldCheck, Calendar, Crown, Copy, Check, Store, Utensils, Pill, Printer, AlertCircle, Coins, Banknote, Car, Users, Plus, KeyRound, CreditCard, RefreshCw, Smartphone, CheckCircle2, DollarSign, ArrowUpRight, ExternalLink, Shield, Lock, Wallet, ArrowRight, Eye, EyeOff, Save, Search, Clock, XCircle, X, Building2, Mail, Send, Upload, Database, FileCode, UserPlus, Globe, MapPin, Phone, Layers, Package, Trash2, Info, Activity, HardDrive, Server, Cpu, AlertTriangle, TrendingUp } from 'lucide-react';
 import { BusinessType, User, UserRole, Permission, DaliPayConfig, DaliPayTransaction, SubscriptionPlan, PackageLimitsAndFeatures, PlatformSiteInfo } from '../types';
 import { DEFAULT_SETTINGS } from '../constants';
 import { getSubscriptionPlans } from '../services/dalipayService';
+import { VendorRevenueTransactionsTab } from '../components/VendorRevenueTransactionsTab';
+import { VendorVisitorAnalyticsTab } from '../components/VendorVisitorAnalyticsTab';
 
 interface VendorSystemHealth {
   checkedAt: string;
@@ -124,7 +126,7 @@ const VendorPortal: React.FC = () => {
   const [keyType, setKeyType] = useState<'LIFETIME' | 'TRIAL'>('LIFETIME');
   const [isCopied, setIsCopied] = useState(false);
   const [updateFeedback, setUpdateFeedback] = useState('');
-  const [activeTab, setActiveTab] = useState<'DALIPAY' | 'OWNERS' | 'WEBSITE' | 'EMAILJS' | 'LICENSE' | 'ADMINS' | 'SYSTEM_HEALTH'>('DALIPAY');
+  const [activeTab, setActiveTab] = useState<'DALIPAY' | 'OWNERS' | 'TRANSACTIONS' | 'VISITORS' | 'WEBSITE' | 'EMAILJS' | 'LICENSE' | 'ADMINS' | 'SYSTEM_HEALTH'>('DALIPAY');
   const [systemHealth, setSystemHealth] = useState<VendorSystemHealth | null>(null);
   const [isLoadingSystemHealth, setIsLoadingSystemHealth] = useState(false);
   const [systemHealthError, setSystemHealthError] = useState('');
@@ -197,10 +199,14 @@ const VendorPortal: React.FC = () => {
   const [saveErrorMsg, setSaveErrorMsg] = useState('');
   const [showApiKey, setShowApiKey] = useState(false);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
+  const [daliPaySecretUnlocked, setDaliPaySecretUnlocked] = useState(false);
+  const [daliPaySecretDirty, setDaliPaySecretDirty] = useState(false);
+  const [daliPayWebhookUnlocked, setDaliPayWebhookUnlocked] = useState(false);
+  const [daliPayWebhookDirty, setDaliPayWebhookDirty] = useState(false);
 
   const isDaliPayReady = Boolean(
       daliPayState.isConfigured ||
-      (daliPayState.publicKey?.trim() && (daliPayState.secretKey?.trim() || daliPayState.hasSecretKey))
+      (daliPayState.publicKey?.trim() && ((daliPaySecretDirty && daliPayState.secretKey?.trim()) || daliPayState.hasSecretKey))
   );
 
   const fetchDaliPayConfig = useCallback(async () => {
@@ -209,6 +215,10 @@ const VendorPortal: React.FC = () => {
           if (res.ok) {
               const cfg = await res.json();
               if (cfg && typeof cfg === 'object') {
+                  setDaliPaySecretUnlocked(false);
+                  setDaliPaySecretDirty(false);
+                  setDaliPayWebhookUnlocked(false);
+                  setDaliPayWebhookDirty(false);
                   setDaliPayState(prev => ({
                       ...prev,
                       enabled: cfg.enabled ?? true,
@@ -260,6 +270,21 @@ const VendorPortal: React.FC = () => {
   const [isUpdatingOwnerSub, setIsUpdatingOwnerSub] = useState(false);
   const [ownerActionMsg, setOwnerActionMsg] = useState('');
   const [customExtendDays, setCustomExtendDays] = useState<number>(30);
+
+  // Edit Business Owner Password Modal State
+  const [editingPasswordOwner, setEditingPasswordOwner] = useState<VendorBusinessOwner | null>(null);
+  const [ownerNewPassword, setOwnerNewPassword] = useState('');
+  const [ownerConfirmPassword, setOwnerConfirmPassword] = useState('');
+  const [showOwnerNewPassword, setShowOwnerNewPassword] = useState(false);
+  const [ownerRequirePasswordChange, setOwnerRequirePasswordChange] = useState(false);
+  const [isUpdatingOwnerPassword, setIsUpdatingOwnerPassword] = useState(false);
+  const [ownerPasswordError, setOwnerPasswordError] = useState('');
+
+  // Delete Business Owner Confirmation Modal State
+  const [deletingOwner, setDeletingOwner] = useState<VendorBusinessOwner | null>(null);
+  const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
+  const [isDeletingOwner, setIsDeletingOwner] = useState(false);
+  const [deleteOwnerError, setDeleteOwnerError] = useState('');
 
   // Single-Owner Offline XAMPP Database Import Modal State
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -417,6 +442,95 @@ const VendorPortal: React.FC = () => {
       }
   };
 
+  const handleOpenEditOwnerPassword = (owner: VendorBusinessOwner) => {
+      setEditingPasswordOwner(owner);
+      setOwnerNewPassword('');
+      setOwnerConfirmPassword('');
+      setShowOwnerNewPassword(false);
+      setOwnerRequirePasswordChange(false);
+      setOwnerPasswordError('');
+  };
+
+  const handleSubmitEditOwnerPassword = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!editingPasswordOwner) return;
+      setOwnerPasswordError('');
+
+      const cleanPass = ownerNewPassword.trim();
+      if (cleanPass.length < 4) {
+          setOwnerPasswordError('Neno la siri jipya lazima liwe na angalau herufi 4.');
+          return;
+      }
+      if (cleanPass !== ownerConfirmPassword.trim()) {
+          setOwnerPasswordError('Maneno ya siri hayalingani. Hakikisha umeyandika sawa.');
+          return;
+      }
+
+      setIsUpdatingOwnerPassword(true);
+      try {
+          const res = await authFetch('/api/vendor/business-owners/update-password', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                  userId: editingPasswordOwner.id,
+                  username: editingPasswordOwner.username,
+                  businessType: editingPasswordOwner.businessType,
+                  tenantId: editingPasswordOwner.tenantId || 'default',
+                  newPassword: cleanPass,
+                  requireChangeOnLogin: ownerRequirePasswordChange,
+              }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data?.success) {
+              throw new Error(data?.error || 'Imeshindwa kubadilisha neno la siri.');
+          }
+          setEditingPasswordOwner(null);
+          setOwnerActionMsg(data.message || `Neno la siri la "${editingPasswordOwner.businessName}" limebadilishwa kikamilifu!`);
+          setTimeout(() => setOwnerActionMsg(''), 6000);
+      } catch (err: any) {
+          setOwnerPasswordError(err?.message || 'Hitilafu wakati wa kubadilisha neno la siri.');
+      } finally {
+          setIsUpdatingOwnerPassword(false);
+      }
+  };
+
+  const handleOpenDeleteOwner = (owner: VendorBusinessOwner) => {
+      setDeletingOwner(owner);
+      setDeleteConfirmInput('');
+      setDeleteOwnerError('');
+  };
+
+  const handleConfirmDeleteOwner = async () => {
+      if (!deletingOwner) return;
+      setDeleteOwnerError('');
+      setIsDeletingOwner(true);
+      try {
+          const res = await authFetch('/api/vendor/business-owners/delete', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                  userId: deletingOwner.id,
+                  username: deletingOwner.username,
+                  businessType: deletingOwner.businessType,
+                  tenantId: deletingOwner.tenantId || 'default',
+              }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data?.success) {
+              throw new Error(data?.error || 'Imeshindwa kufuta mmiliki wa biashara.');
+          }
+          const deletedName = deletingOwner.businessName;
+          setDeletingOwner(null);
+          await fetchBusinessOwners();
+          setOwnerActionMsg(data.message || `Mmiliki "${deletedName}" amefutwa kikamilifu kwenye mfumo.`);
+          setTimeout(() => setOwnerActionMsg(''), 6000);
+      } catch (err: any) {
+          setDeleteOwnerError(err?.message || 'Hitilafu wakati wa kufuta mmiliki.');
+      } finally {
+          setIsDeletingOwner(false);
+      }
+  };
+
   // Vendor EmailJS API Configuration State (for Forgot Password OTP & System Emails)
   const [emailJSState, setEmailJSState] = useState({
       enabled: true,
@@ -430,6 +544,8 @@ const VendorPortal: React.FC = () => {
       configuredViaEnv: false,
   });
   const [showEmailJSPrivateKey, setShowEmailJSPrivateKey] = useState(false);
+  const [emailJSPrivateUnlocked, setEmailJSPrivateUnlocked] = useState(false);
+  const [emailJSPrivateDirty, setEmailJSPrivateDirty] = useState(false);
   const [isSavingEmailJS, setIsSavingEmailJS] = useState(false);
   const [emailJSSaveMsg, setEmailJSSaveMsg] = useState('');
   const [emailJSErrorMsg, setEmailJSErrorMsg] = useState('');
@@ -456,6 +572,8 @@ const VendorPortal: React.FC = () => {
               const data = await emailRes.json();
               const cfg = data?.config;
               if (cfg && typeof cfg === 'object') {
+                  setEmailJSPrivateUnlocked(false);
+                  setEmailJSPrivateDirty(false);
                   setEmailJSState(prev => ({
                       ...prev,
                       enabled: cfg.enabled ?? true,
@@ -530,7 +648,7 @@ const VendorPortal: React.FC = () => {
                   serviceId: emailJSState.serviceId.trim(),
                   templateId: emailJSState.templateId.trim(),
                   publicKey: emailJSState.publicKey.trim(),
-                  privateKey: emailJSState.privateKey.trim(),
+                  privateKey: emailJSPrivateDirty ? emailJSState.privateKey.trim() : '',
                   fromName: emailJSState.fromName.trim() || 'Nexus POS',
               }),
           });
@@ -539,6 +657,8 @@ const VendorPortal: React.FC = () => {
               throw new Error(data?.error || 'Imeshindwa kuhifadhi mipangilio ya EmailJS.');
           }
           if (data.config) {
+              setEmailJSPrivateUnlocked(false);
+              setEmailJSPrivateDirty(false);
               setEmailJSState(prev => ({
                   ...prev,
                   enabled: data.config.enabled ?? prev.enabled,
@@ -574,7 +694,7 @@ const VendorPortal: React.FC = () => {
                   serviceId: emailJSState.serviceId.trim(),
                   templateId: emailJSState.templateId.trim(),
                   publicKey: emailJSState.publicKey.trim(),
-                  privateKey: emailJSState.privateKey.trim(),
+                  privateKey: emailJSPrivateDirty ? emailJSState.privateKey.trim() : '',
                   fromName: emailJSState.fromName.trim() || 'Nexus POS',
               }),
           });
@@ -663,14 +783,17 @@ const VendorPortal: React.FC = () => {
 
   useEffect(() => {
       fetchBusinessOwners();
+      fetchTransactions();
       fetchEmailJSConfig();
       fetchPlatformSiteAndPackages();
       fetchSystemHealth();
-  }, [fetchBusinessOwners, fetchEmailJSConfig, fetchPlatformSiteAndPackages, fetchSystemHealth]);
+  }, [fetchBusinessOwners, fetchTransactions, fetchEmailJSConfig, fetchPlatformSiteAndPackages, fetchSystemHealth]);
 
   useEffect(() => {
       if (activeTab === 'DALIPAY') {
           fetchDaliPayConfig();
+          fetchTransactions();
+      } else if (activeTab === 'TRANSACTIONS') {
           fetchTransactions();
       } else if (activeTab === 'OWNERS') {
           fetchBusinessOwners();
@@ -695,10 +818,10 @@ const VendorPortal: React.FC = () => {
               apiUrl: 'https://app.dalipay.co.tz',
               currency: 'TZS',
               publicKey: (daliPayState.publicKey || '').trim(),
-              secretKey: (daliPayState.secretKey || '').trim(),
+              secretKey: daliPaySecretDirty ? (daliPayState.secretKey || '').trim() : '',
               keyId: (daliPayState.keyId || '').trim(),
               merchantId: (daliPayState.merchantId || '').trim(),
-              webhookSecret: (daliPayState.webhookSecret || '').trim(),
+              webhookSecret: daliPayWebhookDirty ? (daliPayState.webhookSecret || '').trim() : '',
               callbackUrl: (daliPayState.callbackUrl || '').trim(),
               vendorEmail: (daliPayState.vendorEmail || '').trim()
           };
@@ -751,6 +874,10 @@ const VendorPortal: React.FC = () => {
           }
 
           // 3. Update local vendor state with sanitized config (never keeps raw secrets in browser state)
+          setDaliPaySecretUnlocked(false);
+          setDaliPaySecretDirty(false);
+          setDaliPayWebhookUnlocked(false);
+          setDaliPayWebhookDirty(false);
           setDaliPayState({
               ...sanitizedConfig,
               apiUrl: 'https://app.dalipay.co.tz',
@@ -784,7 +911,7 @@ const VendorPortal: React.FC = () => {
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                   publicKey: (daliPayState.publicKey || '').trim(),
-                  secretKey: (daliPayState.secretKey || '').trim(),
+                  secretKey: daliPaySecretDirty ? (daliPayState.secretKey || '').trim() : '',
                   keyId: (daliPayState.keyId || '').trim(),
                   environment: daliPayState.environment || 'sandbox',
                   apiUrl: 'https://app.dalipay.co.tz'
@@ -1217,6 +1344,35 @@ const VendorPortal: React.FC = () => {
               }`}>
                 {ownersSummary.total}
               </span>
+          </button>
+
+          <button
+              onClick={() => setActiveTab('TRANSACTIONS')}
+              className={`px-5 py-3 rounded-2xl font-bold text-sm transition-all flex items-center gap-2 cursor-pointer ${
+                activeTab === 'TRANSACTIONS' 
+                  ? 'bg-[#007AFF] text-white shadow-md shadow-blue-500/25 ring-2 ring-[#007AFF]/20' 
+                  : 'bg-white dark:bg-slate-900 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-slate-800 border border-gray-200 dark:border-slate-800'
+              }`}
+          >
+              <TrendingUp className="w-4 h-4" />
+              <span>{settings.language === 'sw' ? 'Miamala & Mapato (Date Range)' : 'Transactions & Revenue'}</span>
+              <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ml-1 ${
+                activeTab === 'TRANSACTIONS' ? 'bg-white text-[#007AFF]' : 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300'
+              }`}>
+                {transactions.length}
+              </span>
+          </button>
+
+          <button
+              onClick={() => setActiveTab('VISITORS')}
+              className={`px-5 py-3 rounded-2xl font-bold text-sm transition-all flex items-center gap-2 cursor-pointer ${
+                activeTab === 'VISITORS' 
+                  ? 'bg-[#007AFF] text-white shadow-md shadow-blue-500/25 ring-2 ring-[#007AFF]/20' 
+                  : 'bg-white dark:bg-slate-900 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-slate-800 border border-gray-200 dark:border-slate-800'
+              }`}
+          >
+              <MapPin className="w-4 h-4" />
+              <span>{settings.language === 'sw' ? 'Watembeleaji (Mabara & Mikoa TZ)' : 'Visitors (Continents & TZ Regions)'}</span>
           </button>
 
           <button
@@ -2107,7 +2263,7 @@ const VendorPortal: React.FC = () => {
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                   {/* Left Column (2/3): EmailJS API Credentials Form + Test Sender */}
                   <div className="lg:col-span-2 space-y-6">
-                      <form onSubmit={handleSaveEmailJS} className="bg-white dark:bg-slate-900 rounded-3xl border border-gray-100 dark:border-slate-800 shadow-xs p-6 space-y-5">
+                      <form onSubmit={handleSaveEmailJS} autoComplete="off" className="bg-white dark:bg-slate-900 rounded-3xl border border-gray-100 dark:border-slate-800 shadow-xs p-6 space-y-5">
                           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-gray-100 dark:border-slate-800">
                               <div>
                                   <h3 className="text-lg font-black text-gray-900 dark:text-white flex items-center gap-2">
@@ -2142,6 +2298,9 @@ const VendorPortal: React.FC = () => {
                                   </label>
                                   <input
                                       type="text"
+                                      name="emailjs_service_id_cfg"
+                                      autoComplete="off"
+                                      spellCheck={false}
                                       required={emailJSState.enabled}
                                       value={emailJSState.serviceId}
                                       onChange={e => setEmailJSState(prev => ({ ...prev, serviceId: e.target.value }))}
@@ -2156,6 +2315,9 @@ const VendorPortal: React.FC = () => {
                                   </label>
                                   <input
                                       type="text"
+                                      name="emailjs_template_id_cfg"
+                                      autoComplete="off"
+                                      spellCheck={false}
                                       required={emailJSState.enabled}
                                       value={emailJSState.templateId}
                                       onChange={e => setEmailJSState(prev => ({ ...prev, templateId: e.target.value }))}
@@ -2170,6 +2332,11 @@ const VendorPortal: React.FC = () => {
                                   </label>
                                   <input
                                       type="text"
+                                      name="emailjs_public_key_cfg"
+                                      autoComplete="off"
+                                      spellCheck={false}
+                                      data-lpignore="true"
+                                      data-1p-ignore="true"
                                       required={emailJSState.enabled}
                                       value={emailJSState.publicKey}
                                       onChange={e => setEmailJSState(prev => ({ ...prev, publicKey: e.target.value }))}
@@ -2192,8 +2359,20 @@ const VendorPortal: React.FC = () => {
                                   <div className="relative">
                                       <input
                                           type={showEmailJSPrivateKey ? 'text' : 'password'}
+                                          name="emailjs_private_key_cfg"
+                                          autoComplete="new-password"
+                                          spellCheck={false}
+                                          data-lpignore="true"
+                                          data-1p-ignore="true"
+                                          readOnly={!emailJSPrivateUnlocked}
+                                          onFocus={() => setEmailJSPrivateUnlocked(true)}
                                           value={emailJSState.privateKey}
-                                          onChange={e => setEmailJSState(prev => ({ ...prev, privateKey: e.target.value }))}
+                                          onChange={e => {
+                                              if (!emailJSPrivateUnlocked) return;
+                                              const val = e.target.value;
+                                              setEmailJSPrivateDirty(val.trim().length > 0);
+                                              setEmailJSState(prev => ({ ...prev, privateKey: val }));
+                                          }}
                                           placeholder={emailJSState.hasPrivateKey ? '•••••••• (Acha wazi kubakiza ya zamani)' : 'Weka Private Key kutoka EmailJS Security'}
                                           className="w-full px-4 pr-11 py-3 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800 text-sm font-mono text-gray-900 dark:text-white focus:ring-2 focus:ring-[#007AFF] outline-none"
                                       />
@@ -2213,6 +2392,8 @@ const VendorPortal: React.FC = () => {
                                   </label>
                                   <input
                                       type="text"
+                                      name="emailjs_from_name_cfg"
+                                      autoComplete="off"
                                       value={emailJSState.fromName}
                                       onChange={e => setEmailJSState(prev => ({ ...prev, fromName: e.target.value }))}
                                       placeholder="Nexus POS"
@@ -2648,9 +2829,27 @@ const VendorPortal: React.FC = () => {
                                                               setManagingOwner(owner);
                                                               setCustomExtendDays(30);
                                                           }}
-                                                          className="px-3 py-1.5 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-blue-700 dark:text-blue-300 font-bold rounded-xl text-[11px] border border-blue-200 dark:border-blue-800 transition-colors cursor-pointer"
+                                                          className="px-2.5 py-1.5 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-blue-700 dark:text-blue-300 font-bold rounded-xl text-[11px] border border-blue-200 dark:border-blue-800 transition-colors cursor-pointer"
                                                       >
                                                           Simamia Muda
+                                                      </button>
+                                                      <button
+                                                          type="button"
+                                                          onClick={() => handleOpenEditOwnerPassword(owner)}
+                                                          className="px-2.5 py-1.5 bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/60 text-amber-700 dark:text-amber-300 font-bold rounded-xl text-[11px] border border-amber-200 dark:border-amber-800 transition-colors cursor-pointer inline-flex items-center gap-1"
+                                                          title={settings.language === 'sw' ? 'Badili neno la siri la mmiliki huyu' : 'Edit business owner password'}
+                                                      >
+                                                          <KeyRound className="w-3 h-3" />
+                                                          <span>{settings.language === 'sw' ? 'Nenosiri' : 'Password'}</span>
+                                                      </button>
+                                                      <button
+                                                          type="button"
+                                                          onClick={() => handleOpenDeleteOwner(owner)}
+                                                          className="px-2.5 py-1.5 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 font-bold rounded-xl text-[11px] border border-rose-200 dark:border-rose-800 transition-colors cursor-pointer inline-flex items-center gap-1"
+                                                          title={settings.language === 'sw' ? 'Futa mmiliki huyu wa biashara' : 'Delete this business owner'}
+                                                      >
+                                                          <Trash2 className="w-3 h-3" />
+                                                          <span>{settings.language === 'sw' ? 'Futa' : 'Delete'}</span>
                                                       </button>
                                                   </div>
                                               </td>
@@ -2775,6 +2974,216 @@ const VendorPortal: React.FC = () => {
                               className="py-2.5 px-3 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold rounded-xl text-xs transition-all cursor-pointer disabled:opacity-50"
                           >
                               Funga (Expire Sasa)
+                          </button>
+                      </div>
+                  </div>
+              </div>
+          </div>
+      )}
+
+      {/* Edit Business Owner Password Modal */}
+      {editingPasswordOwner && (
+          <div className="fixed inset-0 bg-black/55 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+              <div className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-md overflow-hidden shadow-2xl border border-gray-100 dark:border-slate-800">
+                  <div className="p-5 border-b border-gray-100 dark:border-slate-800 flex items-center justify-between">
+                      <div>
+                          <h3 className="text-lg font-black text-gray-900 dark:text-white flex items-center gap-2">
+                              <KeyRound className="w-5 h-5 text-amber-600" />
+                              <span>{settings.language === 'sw' ? 'Badili Neno la Siri la Mmiliki' : 'Edit Owner Password'}</span>
+                          </h3>
+                          <p className="text-xs text-gray-500 mt-0.5">
+                              {editingPasswordOwner.businessName} • @{editingPasswordOwner.username}
+                          </p>
+                      </div>
+                      <button
+                          type="button"
+                          onClick={() => setEditingPasswordOwner(null)}
+                          className="p-2 rounded-xl hover:bg-gray-100 dark:hover:bg-slate-800 text-gray-400 cursor-pointer"
+                      >
+                          <X className="w-5 h-5" />
+                      </button>
+                  </div>
+
+                  <form onSubmit={handleSubmitEditOwnerPassword} className="p-5 space-y-4">
+                      {ownerPasswordError && (
+                          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold flex items-center gap-2">
+                              <AlertCircle className="w-4 h-4 shrink-0" />
+                              <span>{ownerPasswordError}</span>
+                          </div>
+                      )}
+
+                      <div>
+                          <div className="flex items-center justify-between mb-1.5">
+                              <label className="text-xs font-bold text-gray-700 dark:text-gray-300">
+                                  {settings.language === 'sw' ? 'Neno la Siri Jipya *' : 'New Password *'}
+                              </label>
+                              <button
+                                  type="button"
+                                  onClick={() => {
+                                      const gen = `NX${generateRandomString(6)}`;
+                                      setOwnerNewPassword(gen);
+                                      setOwnerConfirmPassword(gen);
+                                      setShowOwnerNewPassword(true);
+                                  }}
+                                  className="text-[11px] font-bold text-[#007AFF] hover:underline cursor-pointer"
+                              >
+                                  {settings.language === 'sw' ? 'Tengeneza Otomatiki' : 'Auto-generate'}
+                              </button>
+                          </div>
+                          <div className="relative">
+                              <input
+                                  type={showOwnerNewPassword ? 'text' : 'password'}
+                                  required
+                                  minLength={4}
+                                  value={ownerNewPassword}
+                                  onChange={(e) => setOwnerNewPassword(e.target.value)}
+                                  placeholder={settings.language === 'sw' ? 'Angalau herufi 4...' : 'Minimum 4 characters...'}
+                                  className="w-full pl-3.5 pr-10 py-2.5 bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl text-sm font-medium text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-amber-500"
+                              />
+                              <button
+                                  type="button"
+                                  onClick={() => setShowOwnerNewPassword(v => !v)}
+                                  className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 cursor-pointer"
+                              >
+                                  {showOwnerNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                              </button>
+                          </div>
+                      </div>
+
+                      <div>
+                          <label className="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1.5">
+                              {settings.language === 'sw' ? 'Thibitisha Neno la Siri *' : 'Confirm New Password *'}
+                          </label>
+                          <input
+                              type={showOwnerNewPassword ? 'text' : 'password'}
+                              required
+                              minLength={4}
+                              value={ownerConfirmPassword}
+                              onChange={(e) => setOwnerConfirmPassword(e.target.value)}
+                              placeholder={settings.language === 'sw' ? 'Andika tena neno la siri...' : 'Re-enter new password...'}
+                              className="w-full px-3.5 py-2.5 bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl text-sm font-medium text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-amber-500"
+                          />
+                      </div>
+
+                      <label className="flex items-center gap-2.5 p-3 rounded-xl bg-gray-50 dark:bg-slate-800/60 border border-gray-100 dark:border-slate-700 cursor-pointer">
+                          <input
+                              type="checkbox"
+                              checked={ownerRequirePasswordChange}
+                              onChange={(e) => setOwnerRequirePasswordChange(e.target.checked)}
+                              className="rounded text-amber-600 focus:ring-amber-500"
+                          />
+                          <span className="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                              {settings.language === 'sw'
+                                  ? 'Mtumiaji aombwe kubadili neno la siri atakapoingia tena'
+                                  : 'Require owner to change password on next sign-in'}
+                          </span>
+                      </label>
+
+                      <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100 dark:border-slate-800">
+                          <button
+                              type="button"
+                              onClick={() => setEditingPasswordOwner(null)}
+                              className="px-4 py-2.5 rounded-xl bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-gray-300 text-xs font-bold cursor-pointer"
+                          >
+                              {settings.language === 'sw' ? 'Ghairi' : 'Cancel'}
+                          </button>
+                          <button
+                              type="submit"
+                              disabled={isUpdatingOwnerPassword}
+                              className="px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                              <Save className="w-3.5 h-3.5" />
+                              <span>{isUpdatingOwnerPassword ? 'Inahifadhi...' : (settings.language === 'sw' ? 'Hifadhi Nenosiri' : 'Save Password')}</span>
+                          </button>
+                      </div>
+                  </form>
+              </div>
+          </div>
+      )}
+
+      {/* Delete Business Owner Confirmation Modal */}
+      {deletingOwner && (
+          <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+              <div className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-md overflow-hidden shadow-2xl border border-rose-200 dark:border-rose-900/60">
+                  <div className="p-5 bg-rose-50 dark:bg-rose-950/40 border-b border-rose-100 dark:border-rose-900/60 flex items-center justify-between">
+                      <div className="flex items-center gap-2.5">
+                          <div className="w-10 h-10 rounded-2xl bg-rose-100 dark:bg-rose-900/60 text-rose-600 flex items-center justify-center">
+                              <Trash2 className="w-5 h-5" />
+                          </div>
+                          <div>
+                              <h3 className="text-base font-black text-rose-900 dark:text-rose-200">
+                                  {settings.language === 'sw' ? 'Futa Mmiliki wa Biashara' : 'Delete Business Owner'}
+                              </h3>
+                              <p className="text-[11px] text-rose-700 dark:text-rose-300 font-semibold">
+                                  {settings.language === 'sw' ? 'Hatua hii haiwezi kurudishwa nyuma!' : 'This action cannot be undone!'}
+                              </p>
+                          </div>
+                      </div>
+                      <button
+                          type="button"
+                          onClick={() => setDeletingOwner(null)}
+                          className="p-2 rounded-xl hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-500 cursor-pointer"
+                      >
+                          <X className="w-5 h-5" />
+                      </button>
+                  </div>
+
+                  <div className="p-5 space-y-4">
+                      {deleteOwnerError && (
+                          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold flex items-center gap-2">
+                              <AlertCircle className="w-4 h-4 shrink-0" />
+                              <span>{deleteOwnerError}</span>
+                          </div>
+                      )}
+
+                      <div className="p-3.5 rounded-2xl bg-gray-50 dark:bg-slate-800/70 border border-gray-200 dark:border-slate-700 space-y-1.5 text-xs">
+                          <div className="font-black text-gray-900 dark:text-white text-sm">{deletingOwner.businessName}</div>
+                          <div className="text-gray-600 dark:text-gray-300">
+                              {deletingOwner.ownerName} • <span className="font-mono text-blue-600">@{deletingOwner.username}</span>
+                          </div>
+                          <div className="text-[11px] text-gray-500">
+                              Tenant: <span className="font-mono font-bold">{deletingOwner.tenantId || 'default'}</span> • {deletingOwner.businessType}
+                          </div>
+                          {deletingOwner.recordCounts && (
+                              <div className="text-[11px] text-rose-600 dark:text-rose-400 font-semibold pt-1">
+                                  Bidhaa {deletingOwner.recordCounts.products} • Mauzo {deletingOwner.recordCounts.sales} • Wateja {deletingOwner.recordCounts.customers}
+                              </div>
+                          )}
+                      </div>
+
+                      <p className="text-xs text-gray-600 dark:text-gray-300 leading-relaxed">
+                          {settings.language === 'sw'
+                              ? `Andika username "${deletingOwner.username}" hapa chini kuthibitisha kufuta kabisa akaunti na data za biashara hii:`
+                              : `Type username "${deletingOwner.username}" below to permanently delete this business owner and its isolated tenant data:`}
+                      </p>
+
+                      <input
+                          type="text"
+                          value={deleteConfirmInput}
+                          onChange={(e) => setDeleteConfirmInput(e.target.value)}
+                          placeholder={deletingOwner.username}
+                          className="w-full px-3.5 py-2.5 bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl text-xs font-mono font-bold text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-rose-500"
+                      />
+
+                      <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100 dark:border-slate-800">
+                          <button
+                              type="button"
+                              onClick={() => setDeletingOwner(null)}
+                              className="px-4 py-2.5 rounded-xl bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-gray-300 text-xs font-bold cursor-pointer"
+                          >
+                              {settings.language === 'sw' ? 'Ghairi' : 'Cancel'}
+                          </button>
+                          <button
+                              type="button"
+                              disabled={
+                                  isDeletingOwner ||
+                                  deleteConfirmInput.trim().toLowerCase() !== deletingOwner.username.trim().toLowerCase()
+                              }
+                              onClick={handleConfirmDeleteOwner}
+                              className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer disabled:opacity-40"
+                          >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>{isDeletingOwner ? 'Inafuta...' : (settings.language === 'sw' ? 'Futa Kabisa' : 'Delete Permanently')}</span>
                           </button>
                       </div>
                   </div>
@@ -3626,7 +4035,7 @@ const VendorPortal: React.FC = () => {
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
                   
                   {/* Column 1: Vendor API Credentials (Official DaliPay API v1) */}
-                  <form onSubmit={handleSaveDaliPay} className="lg:col-span-7 bg-white p-6 sm:p-8 rounded-3xl shadow-xs border border-gray-100 space-y-6">
+                  <form onSubmit={handleSaveDaliPay} autoComplete="off" className="lg:col-span-7 bg-white p-6 sm:p-8 rounded-3xl shadow-xs border border-gray-100 space-y-6">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-gray-100">
                           <div>
                               <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
@@ -3671,6 +4080,11 @@ const VendorPortal: React.FC = () => {
                               </div>
                               <input
                                   type="text"
+                                  name="dalipay_public_key_cfg"
+                                  autoComplete="off"
+                                  spellCheck={false}
+                                  data-lpignore="true"
+                                  data-1p-ignore="true"
                                   placeholder={daliPayState.environment === 'live' ? 'gw_pk_production_xxxxxxxxxxxxxxxx...' : 'gw_pk_test_xxxxxxxxxxxxxxxx...'}
                                   value={daliPayState.publicKey || ''}
                                   onChange={(e) => setDaliPayState(prev => ({ ...prev, publicKey: e.target.value }))}
@@ -3700,13 +4114,25 @@ const VendorPortal: React.FC = () => {
                               </div>
                               <input
                                   type={showApiKey ? 'text' : 'password'}
+                                  name="dalipay_secret_key_cfg"
+                                  autoComplete="new-password"
+                                  spellCheck={false}
+                                  data-lpignore="true"
+                                  data-1p-ignore="true"
+                                  readOnly={!daliPaySecretUnlocked}
+                                  onFocus={() => setDaliPaySecretUnlocked(true)}
                                   placeholder={
                                       daliPayState.hasSecretKey
-                                          ? 'Imehifadhiwa salama kwenye seva (acha wazi kubakiza, au weka mpya kubadili)'
+                                          ? 'Imehifadhiwa salama kwenye seva (acha wazi kubakiza, au bofya hapa kuweka mpya)'
                                           : (daliPayState.environment === 'live' ? 'gw_sk_production_xxxxxxxxxxxxxxxx...' : 'gw_sk_test_xxxxxxxxxxxxxxxx...')
                                   }
                                   value={daliPayState.secretKey || ''}
-                                  onChange={(e) => setDaliPayState(prev => ({ ...prev, secretKey: e.target.value }))}
+                                  onChange={(e) => {
+                                      if (!daliPaySecretUnlocked) return;
+                                      const val = e.target.value;
+                                      setDaliPaySecretDirty(val.trim().length > 0);
+                                      setDaliPayState(prev => ({ ...prev, secretKey: val }));
+                                  }}
                                   className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl text-sm font-mono text-gray-900 focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none transition-all"
                               />
                               <p className="text-[10px] text-gray-400 mt-1">Inahifadhiwa kwenye seva pekee (haiwezi kuonekana kwenye kivinjari cha wateja) na inatumwa kupitia <code className="font-mono">X-Secret-Key</code>.</p>
@@ -3719,6 +4145,9 @@ const VendorPortal: React.FC = () => {
                                   </label>
                                   <input
                                       type="text"
+                                      name="dalipay_key_id_cfg"
+                                      autoComplete="off"
+                                      spellCheck={false}
                                       placeholder="Weka Key ID kama umepewa (Hiari)"
                                       value={daliPayState.keyId || ''}
                                       onChange={(e) => setDaliPayState(prev => ({ ...prev, keyId: e.target.value }))}
@@ -3732,6 +4161,8 @@ const VendorPortal: React.FC = () => {
                                   </label>
                                   <input
                                       type="email"
+                                      name="dalipay_vendor_email_cfg"
+                                      autoComplete="off"
                                       placeholder="vendor@nexuspos.co.tz"
                                       value={daliPayState.vendorEmail || ''}
                                       onChange={(e) => setDaliPayState(prev => ({ ...prev, vendorEmail: e.target.value }))}
@@ -3753,13 +4184,25 @@ const VendorPortal: React.FC = () => {
                               </div>
                               <input
                                   type="password"
+                                  name="dalipay_webhook_secret_cfg"
+                                  autoComplete="new-password"
+                                  spellCheck={false}
+                                  data-lpignore="true"
+                                  data-1p-ignore="true"
+                                  readOnly={!daliPayWebhookUnlocked}
+                                  onFocus={() => setDaliPayWebhookUnlocked(true)}
                                   placeholder={
                                       daliPayState.hasWebhookSecret
                                           ? 'Imehifadhiwa salama (acha wazi kubakiza)'
                                           : 'Acha wazi kama DaliPay inatumia Secret Key kuthibitisha signature'
                                   }
                                   value={daliPayState.webhookSecret || ''}
-                                  onChange={(e) => setDaliPayState(prev => ({ ...prev, webhookSecret: e.target.value }))}
+                                  onChange={(e) => {
+                                      if (!daliPayWebhookUnlocked) return;
+                                      const val = e.target.value;
+                                      setDaliPayWebhookDirty(val.trim().length > 0);
+                                      setDaliPayState(prev => ({ ...prev, webhookSecret: val }));
+                                  }}
                                   className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl text-sm font-mono text-gray-900 focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none transition-all"
                               />
                               <p className="text-[10px] text-gray-400 mt-1">Hutumiwa kuthibitisha header ya <code className="font-mono">X-Dalipay-Signature</code> kwa HMAC-SHA256 kabla ya kuwasha subscription.</p>
@@ -3991,33 +4434,48 @@ const VendorPortal: React.FC = () => {
                           </p>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                           {/* Filter Tabs */}
-                          <div className="flex bg-gray-100 p-1 rounded-xl text-xs font-bold text-gray-600">
+                          <div className="flex flex-wrap bg-gray-100 p-1 rounded-xl text-xs font-bold text-gray-600">
                               <button
                                   onClick={() => setTransactionFilter('ALL')}
-                                  className={`px-3 py-1.5 rounded-lg transition-all ${transactionFilter === 'ALL' ? 'bg-white text-gray-900 shadow-xs' : 'hover:text-gray-900'}`}
+                                  className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${transactionFilter === 'ALL' ? 'bg-white text-gray-900 shadow-xs' : 'hover:text-gray-900'}`}
                               >
                                   Zote ({transactions.length})
                               </button>
                               <button
                                   onClick={() => setTransactionFilter('COMPLETED')}
-                                  className={`px-3 py-1.5 rounded-lg transition-all ${transactionFilter === 'COMPLETED' ? 'bg-white text-emerald-600 shadow-xs' : 'hover:text-gray-900'}`}
+                                  className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${transactionFilter === 'COMPLETED' ? 'bg-white text-emerald-600 shadow-xs' : 'hover:text-gray-900'}`}
                               >
-                                  Zilizokamilika ({transactions.filter(t => t.status === 'COMPLETED').length})
+                                  Imefanikiwa ({transactions.filter(t => t.status === 'COMPLETED').length})
+                              </button>
+                              <button
+                                  onClick={() => setTransactionFilter('FAILED')}
+                                  className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${transactionFilter === 'FAILED' ? 'bg-white text-rose-600 shadow-xs' : 'hover:text-gray-900'}`}
+                              >
+                                  Imeshindwa ({transactions.filter(t => t.status === 'FAILED' || t.status === 'CANCELLED').length})
                               </button>
                               <button
                                   onClick={() => setTransactionFilter('PENDING')}
-                                  className={`px-3 py-1.5 rounded-lg transition-all ${transactionFilter === 'PENDING' ? 'bg-white text-amber-600 shadow-xs' : 'hover:text-gray-900'}`}
+                                  className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${transactionFilter === 'PENDING' ? 'bg-white text-amber-600 shadow-xs' : 'hover:text-gray-900'}`}
                               >
                                   Zinasubiri ({transactions.filter(t => t.status === 'PENDING').length})
                               </button>
                           </div>
 
                           <button
+                              type="button"
+                              onClick={() => setActiveTab('TRANSACTIONS')}
+                              className="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                          >
+                              <TrendingUp className="w-3.5 h-3.5" />
+                              <span>{settings.language === 'sw' ? 'Mapato kwa Tarehe' : 'Revenue by Date'}</span>
+                          </button>
+
+                          <button
                               onClick={() => fetchTransactions()}
                               disabled={isLoadingTransactions}
-                              className="p-2 bg-gray-50 hover:bg-gray-100 rounded-xl text-gray-600 transition-colors"
+                              className="p-2 bg-gray-50 hover:bg-gray-100 rounded-xl text-gray-600 transition-colors cursor-pointer"
                               title="Pakia miamala mipya"
                           >
                               <RefreshCw className={`w-4 h-4 ${isLoadingTransactions ? 'animate-spin' : ''}`} />
@@ -4041,7 +4499,12 @@ const VendorPortal: React.FC = () => {
                           </thead>
                           <tbody className="divide-y divide-gray-100 font-medium">
                               {transactions
-                                  .filter(t => transactionFilter === 'ALL' || t.status === transactionFilter)
+                                  .filter(t =>
+                                      transactionFilter === 'ALL' ||
+                                      (transactionFilter === 'FAILED'
+                                          ? (t.status === 'FAILED' || t.status === 'CANCELLED')
+                                          : t.status === transactionFilter)
+                                  )
                                   .map((tx) => (
                                       <tr key={tx.id || tx.reference} className="hover:bg-gray-50/80 transition-colors">
                                           <td className="py-3.5 px-4 text-gray-500 whitespace-nowrap">
@@ -4106,6 +4569,19 @@ const VendorPortal: React.FC = () => {
               </div>
 
           </div>
+      )}
+
+      {activeTab === 'TRANSACTIONS' && (
+          <VendorRevenueTransactionsTab
+              transactions={transactions}
+              isLoading={isLoadingTransactions}
+              onRefresh={fetchTransactions}
+              language={settings.language}
+          />
+      )}
+
+      {activeTab === 'VISITORS' && (
+          <VendorVisitorAnalyticsTab language={settings.language} />
       )}
 
       {activeTab === 'SYSTEM_HEALTH' && (() => {

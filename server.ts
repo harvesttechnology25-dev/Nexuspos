@@ -55,7 +55,12 @@ import {
   queryPaginatedLogs,
   archiveOldRecords,
   parseNexusSQLDumpToStore,
-  normalizeTenantId
+  normalizeTenantId,
+  VisitorLogRow,
+  insertVisitorLogToMySQL,
+  queryVisitorLogsFromMySQL,
+  updateBusinessOwnerPasswordInMySQL,
+  deleteBusinessOwnerUserFromMySQL
 } from "./server/mysql.ts";
 import {
   MemoryCache,
@@ -1066,6 +1071,178 @@ async function startServer() {
   // Scalable Server-Side Paginated Endpoints & Background Jobs
   // ==========================================
 
+  function isUntouchedDefaultBranches(branches: any): boolean {
+    if (!Array.isArray(branches) || branches.length === 0) return true;
+    if (branches.length !== 1) return false;
+    const b = branches[0];
+    if (!b || typeof b !== "object") return true;
+    const id = String(b.id || "").trim();
+    const name = String(b.name || "").trim();
+    const code = String(b.code || "").trim();
+    const address = String(b.address || "").trim();
+    const isDefaultName =
+      !name ||
+      name === "Tawi Kuu (Headquarters)" ||
+      name === "Main Branch" ||
+      name === "Headquarters" ||
+      name.endsWith(" (Tawi Kuu)");
+    const isDefaultAddr =
+      !address ||
+      address === "Kariakoo, Dar es Salaam" ||
+      address === "Dar es Salaam, Tanzania";
+    return id === "branch_main" && isDefaultName && (!code || code === "BR-01") && isDefaultAddr;
+  }
+
+  function pickRicherBranches(existingBranches: any, incomingBranches: any, allowExplicitOverwrite: boolean = false): any[] | undefined {
+    const hasIncoming = Array.isArray(incomingBranches) && incomingBranches.length > 0;
+    const hasExisting = Array.isArray(existingBranches) && existingBranches.length > 0;
+    if (allowExplicitOverwrite && hasIncoming) return incomingBranches;
+    if (!hasIncoming) return hasExisting ? existingBranches : undefined;
+    if (hasExisting && isUntouchedDefaultBranches(incomingBranches) && !isUntouchedDefaultBranches(existingBranches)) {
+      return existingBranches;
+    }
+    return incomingBranches;
+  }
+
+  function isNewerActiveSubscription(candidate: any, baseline: any): boolean {
+    if (!candidate || typeof candidate !== "object") return false;
+    const candStatus = String(candidate.status || "").toUpperCase();
+    const baseStatus = String(baseline?.status || "").toUpperCase();
+    const candExp = candidate.expiryDate ? new Date(candidate.expiryDate).getTime() : 0;
+    const baseExp = baseline?.expiryDate ? new Date(baseline.expiryDate).getTime() : 0;
+    const nowMs = Date.now();
+    const candActiveValid = candStatus === "ACTIVE" && !Number.isNaN(candExp) && candExp > nowMs;
+    const baseActiveValid = baseStatus === "ACTIVE" && !Number.isNaN(baseExp) && baseExp > nowMs;
+    if (candActiveValid && !baseActiveValid) return true;
+    if (candActiveValid && baseActiveValid && candExp > baseExp) return true;
+    return false;
+  }
+
+  function pickAuthoritativeSubscription(existingSub: any, incomingSub: any, allowDowngrade: boolean = false): any {
+    if (allowDowngrade) return incomingSub ?? existingSub;
+    if (!incomingSub || typeof incomingSub !== "object") return existingSub;
+    if (isNewerActiveSubscription(existingSub, incomingSub)) {
+      return existingSub;
+    }
+    return incomingSub;
+  }
+
+  function mergeUsersPreservingExisting(
+    existingUsers: any,
+    incomingUsers: any,
+    deletedIds: Set<string>,
+    allowSubDowngrade: boolean = false
+  ): any[] {
+    const prevList = Array.isArray(existingUsers) ? existingUsers.filter((u: any) => u && typeof u === "object") : [];
+    const nextList = Array.isArray(incomingUsers) ? incomingUsers.filter((u: any) => u && typeof u === "object") : [];
+    if (nextList.length === 0) {
+      return prevList.filter((u: any) => !deletedIds.has(String(u.id || "")));
+    }
+
+    const existingById = new Map<string, any>();
+    const existingByUsername = new Map<string, any>();
+    for (const eu of prevList) {
+      if (eu.id) existingById.set(String(eu.id), eu);
+      if (eu.username) existingByUsername.set(String(eu.username).toLowerCase().trim(), eu);
+    }
+
+    const resultById = new Map<string, any>();
+    const matchedExistingIds = new Set<string>();
+
+    for (const nu of nextList) {
+      const nuId = String(nu.id || "");
+      const nuUname = String(nu.username || "").toLowerCase().trim();
+      const matched = (nuId && existingById.get(nuId)) || (nuUname && existingByUsername.get(nuUname)) || null;
+      const targetId = matched?.id ? String(matched.id) : (nuId || `usr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+      if (matched?.id) matchedExistingIds.add(String(matched.id));
+
+      if (matched) {
+        const incomingPass = typeof nu.password === "string" ? nu.password.trim() : "";
+        const preservePass =
+          !incomingPass ||
+          incomingPass === "__OFFLINE_VERIFIED__" ||
+          (String(matched.password || "").startsWith("scrypt$") && !incomingPass.startsWith("scrypt$") && incomingPass === matched.password);
+        const resolvedSub = pickAuthoritativeSubscription(matched.userSubscription, nu.userSubscription, allowSubDowngrade);
+        const keepExistingLic = !allowSubDowngrade && isNewerActiveSubscription(matched.userSubscription, nu.userSubscription) && matched.userLicense;
+
+        resultById.set(targetId, {
+          ...matched,
+          ...nu,
+          id: targetId,
+          password: preservePass ? matched.password : nu.password,
+          ...(resolvedSub ? { userSubscription: resolvedSub } : {}),
+          ...(keepExistingLic ? { userLicense: matched.userLicense } : {}),
+        });
+      } else {
+        resultById.set(targetId, { ...nu, id: targetId });
+      }
+    }
+
+    // Preserve any existing tenant staff/users omitted by a stale client snapshot unless explicitly deleted
+    for (const eu of prevList) {
+      const euId = String(eu.id || "");
+      const euUname = String(eu.username || "").toLowerCase().trim();
+      if (euId && (matchedExistingIds.has(euId) || resultById.has(euId) || deletedIds.has(euId))) continue;
+      const unameExists = euUname && Array.from(resultById.values()).some((u: any) => String(u?.username || "").toLowerCase().trim() === euUname);
+      if (unameExists) continue;
+      resultById.set(euId || `usr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, eu);
+    }
+
+    return Array.from(resultById.values());
+  }
+
+  // Loads the richest authoritative store across MySQL + partition JSON file before any write/renewal
+  async function loadAuthoritativePartitionStoreForWrite(bType: string, tenantId: string = DEFAULT_TENANT_ID): Promise<any | null> {
+    const safeType = validateBusinessType(bType, "RETAIL");
+    const safeTenant = validateTenantId(tenantId, DEFAULT_TENANT_ID);
+
+    let mysqlData: any = null;
+    if (isMySQLConnected()) {
+      try {
+        const loaded = await getStoreFromMySQL(safeType, safeTenant);
+        if (loaded && typeof loaded === "object" && Object.keys(loaded).length > 0) {
+          mysqlData = loaded;
+        }
+      } catch {}
+    }
+
+    let diskData: any = null;
+    const pFile = getPartitionFilePath(safeType, safeTenant);
+    if (fs.existsSync(pFile)) {
+      try {
+        const raw = await fs.promises.readFile(pFile, "utf-8");
+        if (raw.trim()) {
+          diskData = JSON.parse(raw);
+        }
+      } catch {}
+    }
+
+    if (!mysqlData && !diskData) return null;
+    if (!mysqlData) return diskData;
+    if (!diskData) return mysqlData;
+
+    // Merge both sources so neither stale disk nor stale MySQL ever drops cashiers or edited branches
+    const mergedUsers = mergeUsersPreservingExisting(diskData.users, mysqlData.users, new Set<string>(), false);
+    const mergedBranches = pickRicherBranches(diskData.settings?.branches, mysqlData.settings?.branches, false);
+    const mergedSub = pickAuthoritativeSubscription(diskData.settings?.subscription, mysqlData.settings?.subscription, false);
+    const useDiskLic = isNewerActiveSubscription(diskData.settings?.subscription, mysqlData.settings?.subscription) && diskData.settings?.license;
+
+    return {
+      ...diskData,
+      ...mysqlData,
+      users: mergedUsers,
+      settings: {
+        ...(diskData.settings || {}),
+        ...(mysqlData.settings || {}),
+        ...(mergedBranches ? { branches: mergedBranches } : {}),
+        ...(mergedSub ? { subscription: mergedSub } : {}),
+        ...(useDiskLic ? { license: diskData.settings.license } : {}),
+        businessType: safeType,
+        tenantId: safeTenant,
+      },
+    };
+  }
+
   async function loadCachedPartitionStore(bType: string, tenantId: string = DEFAULT_TENANT_ID): Promise<any> {
     const safeType = validateBusinessType(bType, 'RETAIL');
     const safeTenant = validateTenantId(tenantId, DEFAULT_TENANT_ID);
@@ -1074,26 +1251,7 @@ async function startServer() {
     if (cached) return cached.value;
 
     const globalSettings = await getGlobalServerSettings();
-    let rawData: any = null;
-
-    if (isMySQLConnected()) {
-      try {
-        const mysqlData = await getStoreFromMySQL(safeType, safeTenant);
-        if (mysqlData && typeof mysqlData === "object" && Object.keys(mysqlData).length > 0) {
-          rawData = mysqlData;
-        }
-      } catch {}
-    }
-
-    if (!rawData) {
-      const fileToRead = getPartitionFilePath(safeType, safeTenant);
-      if (fs.existsSync(fileToRead)) {
-        const fileContent = await fs.promises.readFile(fileToRead, "utf-8");
-        if (fileContent.trim()) {
-          rawData = JSON.parse(fileContent);
-        }
-      }
-    }
+    const rawData = await loadAuthoritativePartitionStoreForWrite(safeType, safeTenant);
 
     const sanitized = sanitizeServerStore(rawData, safeType, safeTenant);
     if (globalSettings) {
@@ -1558,16 +1716,30 @@ async function startServer() {
     };
   }
 
+  const AUTOFILL_VENDOR_PASSWORD_MARKERS = new Set(["vendor_access"]);
+  function isBrowserAutofilledVendorPassword(value: unknown): boolean {
+    if (typeof value !== "string") return false;
+    const trimmed = value.trim();
+    if (!trimmed) return false;
+    if (AUTOFILL_VENDOR_PASSWORD_MARKERS.has(trimmed)) return true;
+    const envVendorPass = String(process.env.VENDOR_PASSWORD || "").trim();
+    if (envVendorPass && trimmed === envVendorPass) return true;
+    return false;
+  }
+
   function mergeVendorEmailJSConfig(existingCfg: any, nextCfg: any): any {
     if (!nextCfg || typeof nextCfg !== "object") return existingCfg || undefined;
     const prev = existingCfg && typeof existingCfg === "object" ? existingCfg : {};
-    const incomingPrivate = typeof nextCfg.privateKey === "string" ? nextCfg.privateKey.trim() : "";
+    const rawIncomingPrivate = typeof nextCfg.privateKey === "string" ? nextCfg.privateKey.trim() : "";
+    const incomingPrivate = isBrowserAutofilledVendorPassword(rawIncomingPrivate) ? "" : rawIncomingPrivate;
+    const rawPrevPrivate = typeof prev.privateKey === "string" ? prev.privateKey.trim() : "";
+    const prevPrivate = isBrowserAutofilledVendorPassword(rawPrevPrivate) ? "" : rawPrevPrivate;
     return {
       enabled: nextCfg.enabled !== undefined ? Boolean(nextCfg.enabled) : (prev.enabled ?? true),
       serviceId: (typeof nextCfg.serviceId === "string" ? nextCfg.serviceId.trim() : undefined) ?? (prev.serviceId || ""),
       templateId: (typeof nextCfg.templateId === "string" ? nextCfg.templateId.trim() : undefined) ?? (prev.templateId || ""),
       publicKey: (typeof nextCfg.publicKey === "string" ? nextCfg.publicKey.trim() : undefined) ?? (prev.publicKey || ""),
-      privateKey: incomingPrivate ? incomingPrivate : (prev.privateKey || ""),
+      privateKey: incomingPrivate ? incomingPrivate : prevPrivate,
       fromName: (typeof nextCfg.fromName === "string" ? nextCfg.fromName.trim() : undefined) ?? (prev.fromName || "Nexus POS"),
     };
   }
@@ -1595,7 +1767,8 @@ async function startServer() {
     const serviceId = envServiceId || String(stored.serviceId || "").trim();
     const templateId = envTemplateId || String(stored.templateId || "").trim();
     const publicKey = envPublicKey || String(stored.publicKey || "").trim();
-    const privateKey = envPrivateKey || String(stored.privateKey || "").trim();
+    const rawStoredPrivate = String(stored.privateKey || "").trim();
+    const privateKey = envPrivateKey || (isBrowserAutofilledVendorPassword(rawStoredPrivate) ? "" : rawStoredPrivate);
     const enabled = stored.enabled !== undefined ? Boolean(stored.enabled) : true;
     const fromName = String(stored.fromName || "Nexus POS").trim() || "Nexus POS";
     const configuredViaEnv = Boolean(envServiceId && envTemplateId && envPublicKey);
@@ -2482,13 +2655,10 @@ async function startServer() {
       }
       const safeBType = validateBusinessType(businessType, "RETAIL");
       const targetTenantId = validateTenantId(rawTenantId, DEFAULT_TENANT_ID);
-      const pFile = getPartitionFilePath(safeBType, targetTenantId);
-      if (!fs.existsSync(pFile)) {
+      const pData = await loadAuthoritativePartitionStoreForWrite(safeBType, targetTenantId);
+      if (!pData) {
         return res.status(404).json({ error: "Faili la biashara halijapatikana." });
       }
-
-      const content = await fs.promises.readFile(pFile, "utf-8");
-      const pData = JSON.parse(content || "{}");
       const pUsers: any[] = Array.isArray(pData.users) ? pData.users : [];
       const idx = pUsers.findIndex(
         (u: any) =>
@@ -2579,7 +2749,15 @@ async function startServer() {
         userSubscription: newSub,
         userLicense: newLicense,
       };
-      pData.users = pUsers;
+      // Keep staff/cashier accounts in this tenant synced without losing any user or branch data
+      pData.users = pUsers.map((u: any, i: number) => {
+        if (i === idx || !u || typeof u !== "object") return u;
+        if (String(u.role || "").toUpperCase() === "VENDOR") return u;
+        if (u.userSubscription || u.userLicense) {
+          return { ...u, userSubscription: newSub, userLicense: newLicense };
+        }
+        return u;
+      });
       if (
         !pData.settings?.storeName ||
         String(pData.settings.storeName).toLowerCase() === String(targetUser.businessName || "").toLowerCase()
@@ -2610,6 +2788,766 @@ async function startServer() {
       res.json({ success: true, subscription: newSub });
     } catch (e: any) {
       res.status(500).json({ error: e.message || "Imeshindwa kusasisha subscription ya mteja." });
+    }
+  });
+
+  // Vendor Action: Edit / Reset a specific Business Owner's password (Vendor ONLY)
+  app.post("/api/vendor/business-owners/update-password", apiSensitiveLimiter, async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const { userId, username, businessType, tenantId: rawTenantId, newPassword, requireChangeOnLogin } = req.body || {};
+      if (!businessType || (!userId && !username)) {
+        return res.status(400).json({ error: "Taarifa za mmiliki wa biashara zinahitajika." });
+      }
+      const cleanPassword = typeof newPassword === "string" ? newPassword.trim() : "";
+      if (cleanPassword.length < 4 || cleanPassword.length > 128) {
+        return res.status(400).json({ error: "Neno la siri jipya lazima liwe na kati ya herufi 4 hadi 128." });
+      }
+
+      const safeBType = validateBusinessType(businessType, "RETAIL");
+      const targetTenantId = validateTenantId(rawTenantId, DEFAULT_TENANT_ID);
+      const pData = await loadAuthoritativePartitionStoreForWrite(safeBType, targetTenantId);
+      if (!pData) {
+        return res.status(404).json({ error: "Faili la biashara halijapatikana." });
+      }
+
+      const pUsers: any[] = Array.isArray(pData.users) ? pData.users : [];
+      const idx = pUsers.findIndex(
+        (u: any) =>
+          (userId && String(u?.id) === String(userId)) ||
+          (username && String(u?.username || "").toLowerCase() === String(username).toLowerCase())
+      );
+
+      if (idx < 0) {
+        return res.status(404).json({ error: "Akaunti ya mmiliki wa biashara haijapatikana." });
+      }
+
+      const targetUser = pUsers[idx];
+      if (String(targetUser?.role || "").toUpperCase() === "VENDOR" || String(targetUser?.username || "").toLowerCase() === "vendor") {
+        return res.status(403).json({ error: "Huwezi kubadilisha neno la siri la akaunti ya Vendor kupitia sehemu hii." });
+      }
+
+      const hashedNewPassword = hashPassword(cleanPassword);
+      const mustChange = Boolean(requireChangeOnLogin);
+
+      pUsers[idx] = {
+        ...targetUser,
+        password: hashedNewPassword,
+        requiresPasswordChange: mustChange,
+      };
+      pData.users = pUsers;
+
+      await writePartitionFileAtomic(safeBType, targetTenantId, pData);
+      if (isMySQLConnected()) {
+        await Promise.all([
+          saveStoreSnapshotToMySQL(pData, safeBType, targetTenantId).catch(() => {}),
+          updateBusinessOwnerPasswordInMySQL(targetTenantId, safeBType, String(targetUser.id), hashedNewPassword, mustChange).catch(() => {}),
+        ]);
+      }
+      storeCache.invalidate(`store:${targetTenantId}:${safeBType}`);
+
+      broadcastUpdate({
+        type: "store_updated",
+        subType: "owner_password_updated",
+        tenantId: targetTenantId,
+        businessType: safeBType,
+        userId: targetUser.id,
+      });
+
+      res.json({
+        success: true,
+        message: `Neno la siri la "${targetUser.name || targetUser.username}" limebadilishwa kikamilifu!`,
+      });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message || "Imeshindwa kubadilisha neno la siri la mmiliki." });
+    }
+  });
+
+  // Vendor Action: Delete a specific Business Owner and their isolated tenant data (Vendor ONLY)
+  async function handleDeleteBusinessOwner(req: express.Request, res: express.Response) {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const { userId, username, businessType, tenantId: rawTenantId } = req.body || {};
+      if (!businessType || (!userId && !username)) {
+        return res.status(400).json({ error: "Taarifa za mmiliki wa biashara zinahitajika." });
+      }
+
+      const safeBType = validateBusinessType(businessType, "RETAIL");
+      const targetTenantId = validateTenantId(rawTenantId, DEFAULT_TENANT_ID);
+      const pData = await loadAuthoritativePartitionStoreForWrite(safeBType, targetTenantId);
+      if (!pData) {
+        return res.status(404).json({ error: "Faili la biashara halijapatikana." });
+      }
+
+      const pUsers: any[] = Array.isArray(pData.users) ? pData.users : [];
+      const idx = pUsers.findIndex(
+        (u: any) =>
+          (userId && String(u?.id) === String(userId)) ||
+          (username && String(u?.username || "").toLowerCase() === String(username).toLowerCase())
+      );
+
+      if (idx < 0) {
+        return res.status(404).json({ error: "Akaunti ya mmiliki wa biashara haijapatikana." });
+      }
+
+      const targetUser = pUsers[idx];
+      if (String(targetUser?.role || "").toUpperCase() === "VENDOR" || String(targetUser?.username || "").toLowerCase() === "vendor") {
+        return res.status(403).json({ error: "Huwezi kufuta akaunti kuu ya Vendor." });
+      }
+
+      const remainingUsers = pUsers.filter((_, i) => i !== idx);
+      const remainingOtherAdmins = remainingUsers.filter(
+        (u: any) =>
+          u &&
+          String(u.role || "").toUpperCase() === "ADMIN" &&
+          String(u.username || "").toLowerCase() !== "vendor"
+      );
+
+      let purgedTenant = false;
+      if (targetTenantId !== DEFAULT_TENANT_ID && remainingOtherAdmins.length === 0) {
+        // Isolated business tenant with no other admins: delete partition file and tenant directory cleanly
+        const partitionFile = getPartitionFilePath(safeBType, targetTenantId);
+        if (fs.existsSync(partitionFile)) {
+          await fs.promises.unlink(partitionFile).catch(() => {});
+        }
+        // Check if tenant directory has any other partition files remaining
+        const tenantDir = resolveConfinedTenantDir(targetTenantId);
+        if (fs.existsSync(tenantDir)) {
+          const remainingFiles = await fs.promises.readdir(tenantDir).catch(() => []);
+          const hasOtherPartitions = remainingFiles.some((f) => f.startsWith("db_") && f.endsWith(".json"));
+          if (!hasOtherPartitions) {
+            await fs.promises.rm(tenantDir, { recursive: true, force: true }).catch(() => {});
+            purgedTenant = true;
+          }
+        }
+        if (isMySQLConnected()) {
+          if (purgedTenant) {
+            await deleteBusinessOwnerUserFromMySQL(targetTenantId, safeBType, String(targetUser.id), true).catch(() => {});
+          } else {
+            await resetMySQLDatabase(safeBType, targetTenantId).catch(() => {});
+            await deleteBusinessOwnerUserFromMySQL(targetTenantId, safeBType, String(targetUser.id), false).catch(() => {});
+          }
+        }
+      } else {
+        // Default tenant or shared partition: remove only this owner record while keeping remaining data intact
+        pData.users = remainingUsers;
+        await writePartitionFileAtomic(safeBType, targetTenantId, pData);
+        if (isMySQLConnected()) {
+          await Promise.all([
+            saveStoreSnapshotToMySQL(pData, safeBType, targetTenantId).catch(() => {}),
+            deleteBusinessOwnerUserFromMySQL(targetTenantId, safeBType, String(targetUser.id), false).catch(() => {}),
+          ]);
+        }
+      }
+
+      storeCache.invalidate(`store:${targetTenantId}:${safeBType}`);
+      dbStatusCache.clear();
+
+      broadcastUpdate({
+        type: "store_updated",
+        subType: "owner_deleted",
+        tenantId: targetTenantId,
+        businessType: safeBType,
+        userId: targetUser.id,
+      });
+
+      res.json({
+        success: true,
+        purgedTenant,
+        message: `Mmiliki "${targetUser.businessName || targetUser.name || targetUser.username}" amefutwa kikamilifu kwenye mfumo.`,
+      });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message || "Imeshindwa kufuta mmiliki wa biashara." });
+    }
+  }
+
+  app.post("/api/vendor/business-owners/delete", apiSensitiveLimiter, handleDeleteBusinessOwner);
+  app.delete("/api/vendor/business-owners", apiSensitiveLimiter, handleDeleteBusinessOwner);
+
+  // ==========================================
+  // Platform Visitor Analytics (Continents & Tanzania 31 Regions / Mikoa)
+  // ==========================================
+  const VISITOR_LOGS_FILE = path.join(process.cwd(), "visitor_analytics.json");
+  const ipGeoCache = new MemoryCache<{
+    continent: string;
+    countryCode: string;
+    countryName: string;
+    region: string;
+    city: string;
+  }>(2000);
+  const recentVisitDedupeCache = new MemoryCache<boolean>(3000);
+
+  const TANZANIA_OFFICIAL_REGIONS = [
+    "Arusha",
+    "Dar es Salaam",
+    "Dodoma",
+    "Geita",
+    "Iringa",
+    "Kagera",
+    "Katavi",
+    "Kigoma",
+    "Kilimanjaro",
+    "Lindi",
+    "Manyara",
+    "Mara",
+    "Mbeya",
+    "Mjini Magharibi (Zanzibar)",
+    "Morogoro",
+    "Mtwara",
+    "Mwanza",
+    "Njombe",
+    "Pemba Kaskazini",
+    "Pemba Kusini",
+    "Pwani",
+    "Rukwa",
+    "Ruvuma",
+    "Shinyanga",
+    "Simiyu",
+    "Singida",
+    "Songwe",
+    "Tabora",
+    "Tanga",
+    "Unguja Kaskazini",
+    "Unguja Kusini",
+  ] as const;
+
+  const CONTINENT_META: Record<string, { labelSw: string; labelEn: string }> = {
+    Africa: { labelSw: "Afrika", labelEn: "Africa" },
+    Europe: { labelSw: "Ulaya", labelEn: "Europe" },
+    Asia: { labelSw: "Asia", labelEn: "Asia" },
+    "North America": { labelSw: "Amerika ya Kaskazini", labelEn: "North America" },
+    "South America": { labelSw: "Amerika ya Kusini", labelEn: "South America" },
+    Oceania: { labelSw: "Oceania / Australia", labelEn: "Oceania" },
+  };
+
+  const COUNTRY_TO_CONTINENT: Record<string, { continent: string; name: string }> = {
+    TZ: { continent: "Africa", name: "Tanzania" },
+    KE: { continent: "Africa", name: "Kenya" },
+    UG: { continent: "Africa", name: "Uganda" },
+    RW: { continent: "Africa", name: "Rwanda" },
+    BI: { continent: "Africa", name: "Burundi" },
+    CD: { continent: "Africa", name: "DR Congo" },
+    ZM: { continent: "Africa", name: "Zambia" },
+    MW: { continent: "Africa", name: "Malawi" },
+    MZ: { continent: "Africa", name: "Mozambique" },
+    ZA: { continent: "Africa", name: "South Africa" },
+    NG: { continent: "Africa", name: "Nigeria" },
+    GH: { continent: "Africa", name: "Ghana" },
+    ET: { continent: "Africa", name: "Ethiopia" },
+    EG: { continent: "Africa", name: "Egypt" },
+    MA: { continent: "Africa", name: "Morocco" },
+    SS: { continent: "Africa", name: "South Sudan" },
+    SO: { continent: "Africa", name: "Somalia" },
+    GB: { continent: "Europe", name: "United Kingdom" },
+    DE: { continent: "Europe", name: "Germany" },
+    FR: { continent: "Europe", name: "France" },
+    NL: { continent: "Europe", name: "Netherlands" },
+    IT: { continent: "Europe", name: "Italy" },
+    ES: { continent: "Europe", name: "Spain" },
+    SE: { continent: "Europe", name: "Sweden" },
+    NO: { continent: "Europe", name: "Norway" },
+    CH: { continent: "Europe", name: "Switzerland" },
+    PL: { continent: "Europe", name: "Poland" },
+    IE: { continent: "Europe", name: "Ireland" },
+    BE: { continent: "Europe", name: "Belgium" },
+    PT: { continent: "Europe", name: "Portugal" },
+    US: { continent: "North America", name: "United States" },
+    CA: { continent: "North America", name: "Canada" },
+    MX: { continent: "North America", name: "Mexico" },
+    BR: { continent: "South America", name: "Brazil" },
+    AR: { continent: "South America", name: "Argentina" },
+    CO: { continent: "South America", name: "Colombia" },
+    CL: { continent: "South America", name: "Chile" },
+    PE: { continent: "South America", name: "Peru" },
+    CN: { continent: "Asia", name: "China" },
+    IN: { continent: "Asia", name: "India" },
+    AE: { continent: "Asia", name: "United Arab Emirates" },
+    SA: { continent: "Asia", name: "Saudi Arabia" },
+    OM: { continent: "Asia", name: "Oman" },
+    QA: { continent: "Asia", name: "Qatar" },
+    TR: { continent: "Asia", name: "Turkey" },
+    JP: { continent: "Asia", name: "Japan" },
+    KR: { continent: "Asia", name: "South Korea" },
+    SG: { continent: "Asia", name: "Singapore" },
+    MY: { continent: "Asia", name: "Malaysia" },
+    ID: { continent: "Asia", name: "Indonesia" },
+    PK: { continent: "Asia", name: "Pakistan" },
+    AU: { continent: "Oceania", name: "Australia" },
+    NZ: { continent: "Oceania", name: "New Zealand" },
+  };
+
+  function normalizeTanzaniaRegion(rawRegion?: string, rawCity?: string): string {
+    const combined = `${rawRegion || ""} ${rawCity || ""}`.toLowerCase().trim();
+    if (!combined) return "Dar es Salaam";
+
+    const rules: Array<[RegExp, string]> = [
+      [/dar\s*es\s*salaam|dsm|kinondoni|ilala|temeke|ubungo|kigamboni|kariakoo|sinza|mwenge|mikocheni|msasani|masaki|posta|tegeta|mbezi/i, "Dar es Salaam"],
+      [/arusha|meru|monduli|karatu|ngorongoro|longido/i, "Arusha"],
+      [/mwanza|nyamagana|ilemela|sengerema|magu|ukerewe|misungwi|kwimba/i, "Mwanza"],
+      [/dodoma|kondoa|mpwapwa|kongwa|chamwino|bahi|chemba/i, "Dodoma"],
+      [/mbeya|kyela|rungwe|tukuyu|chunya|mbarali/i, "Mbeya"],
+      [/kilimanjaro|moshi|hai|rombo|same|mwanga|siha/i, "Kilimanjaro"],
+      [/tanga|korogwe|lushoto|muheza|pangani|handeni|kilindi|mkinga/i, "Tanga"],
+      [/morogoro|ifakara|kilombero|kilosa|mvomero|ulanga|gairo|malinyi/i, "Morogoro"],
+      [/mjini\s*magharibi|zanzibar\s*urban|zanzibar\s*west|stone\s*town|zanzibar\s*city|\bzanzibar\b/i, "Mjini Magharibi (Zanzibar)"],
+      [/unguja\s*kaskazini|zanzibar\s*north|nungwi|kendwa/i, "Unguja Kaskazini"],
+      [/unguja\s*kusini|zanzibar\s*south|zanzibar\s*central|paje|jambiani/i, "Unguja Kusini"],
+      [/pemba\s*kaskazini|pemba\s*north|wete|micheweni/i, "Pemba Kaskazini"],
+      [/pemba\s*kusini|pemba\s*south|chake\s*chake|mkoani/i, "Pemba Kusini"],
+      [/kagera|bukoba|muleba|karagwe|biharamulo|ngara|missenyi|kyerwa/i, "Kagera"],
+      [/mara|musoma|tarime|bunda|serengeti|rorya|butiama/i, "Mara"],
+      [/tabora|nzega|igunga|uyui|urambo|sikonge|kaliua/i, "Tabora"],
+      [/shinyanga|kahama|kishapu/i, "Shinyanga"],
+      [/iringa|mafinga|mufindi|kilolo/i, "Iringa"],
+      [/njombe|makambako|ludewa|makete|wanging'?ombe/i, "Njombe"],
+      [/ruvuma|songea|tunduru|mbinga|namtumbo|nyasa/i, "Ruvuma"],
+      [/mtwara|masasi|newala|tandahimba|nanyumbu/i, "Mtwara"],
+      [/lindi|kilwa|nachingwea|ruangwa|liwale/i, "Lindi"],
+      [/pwani|coast|kibaha|bagamoyo|mkuranga|kisarawe|rufiji|mafia|chalinze/i, "Pwani"],
+      [/kigoma|kasulu|kibondo|kakonko|uvinza|buhigwe/i, "Kigoma"],
+      [/geita|chato|bukombe|mbogwe|nyang'?hwale/i, "Geita"],
+      [/simiyu|bariadi|maswa|meatu|itilima|busega/i, "Simiyu"],
+      [/manyara|babati|hanang|mbulu|kiteto|simanjiro/i, "Manyara"],
+      [/singida|manyoni|iramba|ikungi|mkalama/i, "Singida"],
+      [/rukwa|sumbawanga|nkasi|kalambo/i, "Rukwa"],
+      [/katavi|mpanda|mlele|tanganyika/i, "Katavi"],
+      [/songwe|vwawa|mbozi|tunduma|ileje|momba/i, "Songwe"],
+    ];
+
+    for (const [regex, canonical] of rules) {
+      if (regex.test(combined)) return canonical;
+    }
+
+    // Match direct region name prefix if provided
+    const cleanRaw = String(rawRegion || "").trim();
+    if (cleanRaw) {
+      const matched = TANZANIA_OFFICIAL_REGIONS.find(
+        (r) => r.toLowerCase().includes(cleanRaw.toLowerCase()) || cleanRaw.toLowerCase().includes(r.toLowerCase())
+      );
+      if (matched) return matched;
+    }
+
+    return "Dar es Salaam";
+  }
+
+  function extractClientIp(req: express.Request): string {
+    const cfIp = String(req.headers["cf-connecting-ip"] || "").trim();
+    const xff = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
+    const realIp = String(req.headers["x-real-ip"] || "").trim();
+    const raw = cfIp || xff || realIp || req.ip || req.socket?.remoteAddress || "";
+    return raw.replace(/^::ffff:/i, "").trim();
+  }
+
+  function isPublicRoutableIp(ip: string): boolean {
+    if (!ip) return false;
+    // Strict IPv4 validation
+    const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
+    if (ipv4Match) {
+      const [a, b, c, d] = ipv4Match.slice(1).map(Number);
+      if ([a, b, c, d].some((n) => n < 0 || n > 255)) return false;
+      if (a === 10 || a === 127 || a === 0) return false;
+      if (a === 169 && b === 254) return false;
+      if (a === 172 && b >= 16 && b <= 31) return false;
+      if (a === 192 && b === 168) return false;
+      if (a === 100 && b >= 64 && b <= 127) return false;
+      if (a >= 224) return false;
+      return true;
+    }
+    // Strict IPv6 validation (exclude loopback, link-local, unique local)
+    if (/^[0-9a-fA-F:]{2,45}$/.test(ip) && ip.includes(":")) {
+      const lower = ip.toLowerCase();
+      if (lower === "::1" || lower === "::" || lower.startsWith("fe80:") || lower.startsWith("fc") || lower.startsWith("fd")) {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function inferGeoFromTimezoneAndLanguage(timezone?: string, language?: string) {
+    const tz = String(timezone || "").trim();
+    const lang = String(language || "").toLowerCase();
+    if (tz === "Africa/Dar_es_Salaam" || lang.startsWith("sw-tz") || lang === "sw") {
+      return {
+        continent: "Africa",
+        countryCode: "TZ",
+        countryName: "Tanzania",
+        region: "Dar es Salaam",
+        city: "Dar es Salaam",
+      };
+    }
+    if (tz === "Africa/Nairobi") {
+      return { continent: "Africa", countryCode: "KE", countryName: "Kenya", region: "Nairobi", city: "Nairobi" };
+    }
+    if (tz === "Africa/Kampala") {
+      return { continent: "Africa", countryCode: "UG", countryName: "Uganda", region: "Central", city: "Kampala" };
+    }
+    if (tz.startsWith("Africa/")) {
+      return { continent: "Africa", countryCode: "TZ", countryName: "Tanzania", region: "Dar es Salaam", city: tz.split("/")[1]?.replace(/_/g, " ") || "" };
+    }
+    if (tz.startsWith("Europe/")) {
+      return { continent: "Europe", countryCode: "EU", countryName: "Europe", region: "", city: tz.split("/")[1]?.replace(/_/g, " ") || "" };
+    }
+    if (tz.startsWith("Asia/")) {
+      return { continent: "Asia", countryCode: "AS", countryName: "Asia", region: "", city: tz.split("/")[1]?.replace(/_/g, " ") || "" };
+    }
+    if (tz.startsWith("America/")) {
+      const southCities = ["Sao_Paulo", "Buenos_Aires", "Bogota", "Lima", "Santiago", "Caracas", "Montevideo", "La_Paz", "Quito"];
+      const isSouth = southCities.some((c) => tz.includes(c));
+      return {
+        continent: isSouth ? "South America" : "North America",
+        countryCode: isSouth ? "BR" : "US",
+        countryName: isSouth ? "South America" : "United States",
+        region: "",
+        city: tz.split("/")[1]?.replace(/_/g, " ") || "",
+      };
+    }
+    if (tz.startsWith("Australia/") || tz.startsWith("Pacific/")) {
+      return { continent: "Oceania", countryCode: "AU", countryName: "Australia", region: "", city: tz.split("/")[1]?.replace(/_/g, " ") || "" };
+    }
+    return { continent: "Africa", countryCode: "TZ", countryName: "Tanzania", region: "Dar es Salaam", city: "Dar es Salaam" };
+  }
+
+  async function resolveVisitorGeo(req: express.Request, timezone?: string, language?: string) {
+    // 1. Check trusted CDN/Reverse-Proxy geo headers first (Cloudflare, GCP/AppEngine, Vercel, Nginx GeoIP)
+    const headerCountry = String(
+      req.headers["cf-ipcountry"] ||
+      req.headers["x-appengine-country"] ||
+      req.headers["x-vercel-ip-country"] ||
+      req.headers["x-geo-country"] ||
+      ""
+    ).trim().toUpperCase();
+    const headerRegion = String(
+      req.headers["cf-region"] ||
+      req.headers["x-appengine-region"] ||
+      req.headers["x-vercel-ip-country-region"] ||
+      req.headers["x-geo-region"] ||
+      ""
+    ).trim();
+    const headerCity = String(
+      req.headers["cf-ipcity"] ||
+      req.headers["x-appengine-city"] ||
+      req.headers["x-vercel-ip-city"] ||
+      req.headers["x-geo-city"] ||
+      ""
+    ).trim();
+
+    const ip = extractClientIp(req);
+
+    // 2. If we have a valid public IP, check cache or query allowlisted ipwho.is API (strictly validated IP only)
+    if (isPublicRoutableIp(ip)) {
+      const cached = ipGeoCache.get(ip);
+      if (cached) {
+        return cached.value;
+      }
+      try {
+        const lookupUrl = `https://ipwho.is/${encodeURIComponent(ip)}`;
+        const geoRes = await fetchWithTimeout(lookupUrl, {
+          method: "GET",
+          headers: { Accept: "application/json" },
+        }, 3000);
+        if (geoRes.ok) {
+          const geoJson: any = await geoRes.json().catch(() => null);
+          if (geoJson && geoJson.success !== false && geoJson.country) {
+            const rawContinent = String(geoJson.continent || "").trim();
+            const normalizedContinent = CONTINENT_META[rawContinent]
+              ? rawContinent
+              : (COUNTRY_TO_CONTINENT[String(geoJson.country_code || "").toUpperCase()]?.continent || "Africa");
+            const resolved = {
+              continent: normalizedContinent,
+              countryCode: String(geoJson.country_code || headerCountry || "").toUpperCase().slice(0, 10),
+              countryName: String(geoJson.country || "").trim().slice(0, 100),
+              region: String(geoJson.region || headerRegion || "").trim().slice(0, 100),
+              city: String(geoJson.city || headerCity || "").trim().slice(0, 100),
+            };
+            ipGeoCache.set(ip, resolved, 24 * 60 * 60 * 1000);
+            return resolved;
+          }
+        }
+      } catch {
+        // Silent graceful fallback to headers / timezone
+      }
+    }
+
+    // 3. Fallback to reverse-proxy headers if valid 2-letter country code was provided
+    if (headerCountry && /^[A-Z]{2}$/.test(headerCountry) && headerCountry !== "XX" && headerCountry !== "ZZ") {
+      const mapped = COUNTRY_TO_CONTINENT[headerCountry];
+      return {
+        continent: mapped?.continent || "Africa",
+        countryCode: headerCountry,
+        countryName: mapped?.name || headerCountry,
+        region: headerRegion,
+        city: headerCity,
+      };
+    }
+
+    // 4. Local/LAN fallback using browser timezone & language
+    return inferGeoFromTimezoneAndLanguage(timezone, language);
+  }
+
+  async function readVisitorLogsFromFile(): Promise<VisitorLogRow[]> {
+    try {
+      if (fs.existsSync(VISITOR_LOGS_FILE)) {
+        const raw = await fs.promises.readFile(VISITOR_LOGS_FILE, "utf-8");
+        if (raw.trim()) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) return parsed;
+        }
+      }
+    } catch {}
+    return [];
+  }
+
+  async function appendVisitorLogToFile(row: VisitorLogRow): Promise<void> {
+    try {
+      const list = await readVisitorLogsFromFile();
+      list.unshift(row);
+      await writeJsonAtomic(VISITOR_LOGS_FILE, list.slice(0, 15000));
+    } catch (e) {
+      console.warn("[Visitor Analytics] Failed to write visitor_analytics.json:", e);
+    }
+  }
+
+  function detectDeviceType(userAgent: string, screenWidth?: number): "desktop" | "mobile" | "tablet" {
+    const ua = String(userAgent || "").toLowerCase();
+    if (/ipad|tablet|playbook|silk|(android(?!.*mobile))/i.test(ua)) return "tablet";
+    if (/mobile|iphone|ipod|android|blackberry|iemobile|opera mini/i.test(ua)) return "mobile";
+    if (typeof screenWidth === "number" && screenWidth > 0) {
+      if (screenWidth < 768) return "mobile";
+      if (screenWidth < 1024) return "tablet";
+    }
+    return "desktop";
+  }
+
+  // Public lightweight visit tracker (called once per browser session when opening Landing / App)
+  app.post("/api/analytics/visit", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    try {
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const pagePath = String(body.path || "/").slice(0, 180).replace(/[^\w\-\/\.\?\=\&]/g, "") || "/";
+      const timezone = String(body.timezone || "").slice(0, 64);
+      const language = String(body.language || req.headers["accept-language"] || "").split(",")[0].trim().slice(0, 24);
+      const referrer = String(body.referrer || req.headers.referer || "").slice(0, 200);
+      const screenWidth = Number(body.screenWidth || 0) || 0;
+      const ua = String(req.headers["user-agent"] || "");
+      const ip = extractClientIp(req);
+      const clientKey = String(body.sessionKey || "").slice(0, 64);
+
+      const visitorHash = crypto
+        .createHash("sha256")
+        .update(`${ip || "local"}|${ua.slice(0, 80)}|${clientKey || "anon"}`)
+        .digest("hex")
+        .slice(0, 24);
+
+      // Deduplicate identical visitor + path hits within 10 minutes
+      const dedupeKey = `${visitorHash}:${pagePath}`;
+      if (recentVisitDedupeCache.get(dedupeKey)) {
+        return res.json({ tracked: false, deduplicated: true });
+      }
+      recentVisitDedupeCache.set(dedupeKey, true, 10 * 60 * 1000);
+
+      const geo = await resolveVisitorGeo(req, timezone, language);
+      const isTanzania = geo.countryCode === "TZ" || geo.countryName.toLowerCase().includes("tanzania");
+      const tanzaniaRegion = isTanzania ? normalizeTanzaniaRegion(geo.region, geo.city) : null;
+
+      const row: VisitorLogRow = {
+        id: `vis_${Date.now().toString(36)}_${crypto.randomBytes(4).toString("hex")}`,
+        visitorHash,
+        visitedAt: new Date().toISOString(),
+        continent: geo.continent || "Africa",
+        countryCode: geo.countryCode || (isTanzania ? "TZ" : ""),
+        countryName: geo.countryName || (isTanzania ? "Tanzania" : "Unknown"),
+        region: geo.region || (tanzaniaRegion || ""),
+        city: geo.city || "",
+        isTanzania,
+        tanzaniaRegion,
+        pagePath,
+        deviceType: detectDeviceType(ua, screenWidth),
+        referrer: referrer || undefined,
+        timezone: timezone || undefined,
+        language: language || undefined,
+      };
+
+      await appendVisitorLogToFile(row);
+      if (isMySQLConnected()) {
+        insertVisitorLogToMySQL(row).catch(() => {});
+      }
+
+      res.json({ tracked: true, continent: row.continent, country: row.countryName, tanzaniaRegion: row.tanzaniaRegion });
+    } catch (e: any) {
+      res.status(200).json({ tracked: false });
+    }
+  });
+
+  // Vendor-only Visitor Analytics Dashboard endpoint (Continents + Tanzania Regions / Mikoa + Date Range)
+  app.get("/api/vendor/visitor-analytics", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const rawStart = typeof req.query.startDate === "string" ? req.query.startDate.trim() : "";
+      const rawEnd = typeof req.query.endDate === "string" ? req.query.endDate.trim() : "";
+      const startDate = /^\d{4}-\d{2}-\d{2}$/.test(rawStart) ? rawStart : undefined;
+      const endDate = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) ? rawEnd : undefined;
+
+      let rows: VisitorLogRow[] | null = null;
+      if (isMySQLConnected()) {
+        rows = await queryVisitorLogsFromMySQL(startDate, endDate, 15000);
+      }
+      if (!rows || rows.length === 0) {
+        const fileRows = await readVisitorLogsFromFile();
+        const startMs = startDate ? new Date(`${startDate}T00:00:00.000Z`).getTime() : null;
+        const endMs = endDate ? new Date(`${endDate}T23:59:59.999Z`).getTime() : null;
+        rows = fileRows.filter((r) => {
+          const ts = new Date(r.visitedAt).getTime();
+          if (Number.isNaN(ts)) return false;
+          if (startMs !== null && ts < startMs) return false;
+          if (endMs !== null && ts > endMs) return false;
+          return true;
+        });
+      }
+
+      const uniqueAll = new Set<string>();
+      const continentMap = new Map<string, { visits: number; unique: Set<string> }>();
+      for (const cKey of Object.keys(CONTINENT_META)) {
+        continentMap.set(cKey, { visits: 0, unique: new Set() });
+      }
+      const countryMap = new Map<string, { countryCode: string; countryName: string; continent: string; visits: number; unique: Set<string> }>();
+      const tzRegionMap = new Map<string, { visits: number; unique: Set<string>; cities: Set<string> }>();
+      for (const reg of TANZANIA_OFFICIAL_REGIONS) {
+        tzRegionMap.set(reg, { visits: 0, unique: new Set(), cities: new Set() });
+      }
+      const dailyMap = new Map<string, { date: string; total: number; tanzania: number; international: number }>();
+      const byDevice = { desktop: 0, mobile: 0, tablet: 0 };
+
+      let tanzaniaVisits = 0;
+      let internationalVisits = 0;
+
+      for (const r of rows) {
+        const vHash = r.visitorHash || r.id;
+        uniqueAll.add(vHash);
+
+        const cont = CONTINENT_META[r.continent] ? r.continent : "Africa";
+        const cEntry = continentMap.get(cont) || { visits: 0, unique: new Set<string>() };
+        cEntry.visits += 1;
+        cEntry.unique.add(vHash);
+        continentMap.set(cont, cEntry);
+
+        const cCode = (r.countryCode || (r.isTanzania ? "TZ" : "UN")).toUpperCase();
+        const cName = r.countryName || (r.isTanzania ? "Tanzania" : "Unknown");
+        const countryEntry = countryMap.get(cCode) || {
+          countryCode: cCode,
+          countryName: cName,
+          continent: cont,
+          visits: 0,
+          unique: new Set<string>(),
+        };
+        countryEntry.visits += 1;
+        countryEntry.unique.add(vHash);
+        countryMap.set(cCode, countryEntry);
+
+        const isTz = Boolean(r.isTanzania || cCode === "TZ" || cName.toLowerCase().includes("tanzania"));
+        if (isTz) {
+          tanzaniaVisits += 1;
+          const tzReg = r.tanzaniaRegion && tzRegionMap.has(r.tanzaniaRegion)
+            ? r.tanzaniaRegion
+            : normalizeTanzaniaRegion(r.region, r.city);
+          const regEntry = tzRegionMap.get(tzReg) || { visits: 0, unique: new Set<string>(), cities: new Set<string>() };
+          regEntry.visits += 1;
+          regEntry.unique.add(vHash);
+          if (r.city) regEntry.cities.add(r.city);
+          tzRegionMap.set(tzReg, regEntry);
+        } else {
+          internationalVisits += 1;
+        }
+
+        const dateKey = String(r.visitedAt || "").slice(0, 10) || new Date().toISOString().slice(0, 10);
+        const dEntry = dailyMap.get(dateKey) || { date: dateKey, total: 0, tanzania: 0, international: 0 };
+        dEntry.total += 1;
+        if (isTz) dEntry.tanzania += 1;
+        else dEntry.international += 1;
+        dailyMap.set(dateKey, dEntry);
+
+        if (r.deviceType === "mobile") byDevice.mobile += 1;
+        else if (r.deviceType === "tablet") byDevice.tablet += 1;
+        else byDevice.desktop += 1;
+      }
+
+      const totalVisits = rows.length;
+      const byContinent = Array.from(continentMap.entries())
+        .map(([continent, info]) => ({
+          continent,
+          labelSw: CONTINENT_META[continent]?.labelSw || continent,
+          labelEn: CONTINENT_META[continent]?.labelEn || continent,
+          visits: info.visits,
+          uniqueVisitors: info.unique.size,
+          percentage: totalVisits > 0 ? Math.round((info.visits / totalVisits) * 1000) / 10 : 0,
+        }))
+        .sort((a, b) => b.visits - a.visits);
+
+      const topCountries = Array.from(countryMap.values())
+        .map((c) => ({
+          countryCode: c.countryCode,
+          countryName: c.countryName,
+          continent: c.continent,
+          visits: c.visits,
+          uniqueVisitors: c.unique.size,
+          percentage: totalVisits > 0 ? Math.round((c.visits / totalVisits) * 1000) / 10 : 0,
+        }))
+        .sort((a, b) => b.visits - a.visits)
+        .slice(0, 25);
+
+      const allTanzaniaRegions = Array.from(tzRegionMap.entries())
+        .map(([region, info]) => ({
+          region,
+          visits: info.visits,
+          uniqueVisitors: info.unique.size,
+          percentage: tanzaniaVisits > 0 ? Math.round((info.visits / tanzaniaVisits) * 1000) / 10 : 0,
+          cities: Array.from(info.cities).slice(0, 5),
+        }))
+        .sort((a, b) => b.visits - a.visits || a.region.localeCompare(b.region));
+
+      const visitedTanzaniaRegions = allTanzaniaRegions.filter((r) => r.visits > 0);
+
+      const dailyTrend = Array.from(dailyMap.values())
+        .sort((a, b) => a.date.localeCompare(b.date))
+        .slice(-60);
+
+      const recentVisits = rows.slice(0, 50).map((r) => ({
+        id: r.id,
+        visitorId: r.visitorHash.slice(0, 8),
+        visitedAt: r.visitedAt,
+        continent: r.continent,
+        countryCode: r.countryCode,
+        countryName: r.countryName,
+        region: r.isTanzania ? (r.tanzaniaRegion || r.region || "Dar es Salaam") : r.region,
+        city: r.city,
+        isTanzania: r.isTanzania,
+        pagePath: r.pagePath,
+        deviceType: r.deviceType,
+      }));
+
+      res.json({
+        summary: {
+          totalVisits,
+          uniqueVisitors: uniqueAll.size,
+          tanzaniaVisits,
+          internationalVisits,
+          activeContinents: byContinent.filter((c) => c.visits > 0).length,
+          activeTanzaniaRegions: visitedTanzaniaRegions.length,
+          totalTanzaniaRegions: TANZANIA_OFFICIAL_REGIONS.length,
+        },
+        byContinent,
+        topCountries,
+        tanzaniaRegions: visitedTanzaniaRegions,
+        allTanzaniaRegions,
+        dailyTrend,
+        byDevice,
+        recentVisits,
+      });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message || "Imeshindwa kupakia takwimu za watembeleaji." });
     }
   });
 
@@ -2658,7 +3596,67 @@ async function startServer() {
         return res.status(400).json({ error: "Invalid store payload" });
       }
 
-      const sanitized = sanitizeServerStore(data, bType, tenantId);
+      const authUser: AuthTokenPayload | null = (req as any).authUser || null;
+      const vendorCaller = isVendorSession(authUser);
+      const deletedUserIdsHeader = typeof req.headers["x-deleted-user-ids"] === "string" ? req.headers["x-deleted-user-ids"] : "";
+      const deletedUserIds = new Set(
+        deletedUserIdsHeader
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      );
+      const branchExplicitlyEdited = req.headers["x-branch-edited"] === "1";
+
+      const existingStore = await loadAuthoritativePartitionStoreForWrite(bType, tenantId);
+      let mergedInput = data;
+
+      if (existingStore && typeof existingStore === "object") {
+        const mergedUsers = mergeUsersPreservingExisting(
+          existingStore.users,
+          data.users,
+          deletedUserIds,
+          vendorCaller
+        );
+        const existingSettings = existingStore.settings && typeof existingStore.settings === "object" ? existingStore.settings : {};
+        const incomingSettings = data.settings && typeof data.settings === "object" ? data.settings : {};
+        const safeBranches = pickRicherBranches(
+          existingSettings.branches,
+          incomingSettings.branches,
+          branchExplicitlyEdited
+        );
+        const safeActiveBranchId =
+          safeBranches && safeBranches.length > 0
+            ? (safeBranches.some((b: any) => b?.id === incomingSettings.activeBranchId)
+                ? incomingSettings.activeBranchId
+                : (safeBranches.some((b: any) => b?.id === existingSettings.activeBranchId)
+                    ? existingSettings.activeBranchId
+                    : safeBranches[0].id))
+            : (incomingSettings.activeBranchId || existingSettings.activeBranchId);
+        const safeSubscription = pickAuthoritativeSubscription(
+          existingSettings.subscription,
+          incomingSettings.subscription,
+          vendorCaller
+        );
+        const keepExistingLicense =
+          !vendorCaller &&
+          isNewerActiveSubscription(existingSettings.subscription, incomingSettings.subscription) &&
+          existingSettings.license;
+
+        mergedInput = {
+          ...data,
+          users: mergedUsers,
+          settings: {
+            ...existingSettings,
+            ...incomingSettings,
+            ...(safeBranches ? { branches: safeBranches } : {}),
+            ...(safeActiveBranchId ? { activeBranchId: safeActiveBranchId } : {}),
+            ...(safeSubscription ? { subscription: safeSubscription } : {}),
+            ...(keepExistingLicense ? { license: existingSettings.license } : {}),
+          },
+        };
+      }
+
+      const sanitized = sanitizeServerStore(mergedInput, bType, tenantId);
       const cacheEntry = storeCache.set(`store:${tenantId}:${bType}`, sanitized, 30000);
       dbStatusCache.clear();
 
@@ -2843,9 +3841,15 @@ async function startServer() {
 
       const serverSettings = serverStore?.settings && typeof serverStore.settings === "object" ? serverStore.settings : {};
       const clientSettings = incomingData.settings && typeof incomingData.settings === "object" ? incomingData.settings : {};
+      const safeOfflineBranches = pickRicherBranches(
+        serverSettings.branches,
+        clientSettings.branches,
+        req.headers["x-branch-edited"] === "1"
+      );
       const mergedSettings: Record<string, any> = {
         ...serverSettings,
         ...clientSettings,
+        ...(safeOfflineBranches ? { branches: safeOfflineBranches } : {}),
         tenantId,
         businessType: bType,
       };
@@ -3060,16 +4064,19 @@ async function startServer() {
       const allowed = stampedUser.allowedBusinessTypes || [];
       
       for (const bType of allBTypes) {
+         const existingData = await loadAuthoritativePartitionStoreForWrite(bType, tenantId);
          const file = getPartitionFilePath(bType, tenantId);
-         if (fs.existsSync(file)) {
-            const fileContent = await fs.promises.readFile(file, 'utf-8');
-            let data: any = {};
-            try { data = JSON.parse(fileContent); } catch(e) {}
-            if (!data.users) data.users = [];
+         if (existingData || fs.existsSync(file)) {
+            let data: any = existingData || {};
+            if (!existingData && fs.existsSync(file)) {
+              const fileContent = await fs.promises.readFile(file, 'utf-8');
+              try { data = JSON.parse(fileContent); } catch(e) {}
+            }
+            if (!Array.isArray(data.users)) data.users = [];
             
-            if (action === 'DELETE' || !allowed.includes(bType)) {
+            if (action === 'DELETE' || (allowed.length > 0 && !allowed.includes(bType))) {
                data.users = data.users.filter((u: any) => u.id !== stampedUser.id);
-            } else if (allowed.includes(bType)) {
+            } else if (allowed.length === 0 || allowed.includes(bType)) {
                const existingIdx = data.users.findIndex((u: any) => u.id === stampedUser.id);
                if (existingIdx >= 0) {
                    data.users[existingIdx] = { ...data.users[existingIdx], ...stampedUser };
@@ -3079,6 +4086,9 @@ async function startServer() {
             }
             
             await writePartitionFileAtomic(bType, tenantId, data);
+            if (isMySQLConnected()) {
+               await saveStoreSnapshotToMySQL(data, bType, tenantId).catch(() => {});
+            }
             storeCache.invalidate(`store:${tenantId}:${bType}`);
          }
       }
@@ -3162,16 +4172,21 @@ async function startServer() {
     const prev = existingCfg && typeof existingCfg === "object" ? existingCfg : {};
     const next = incomingCfg && typeof incomingCfg === "object" ? incomingCfg : {};
 
-    const incomingSecret = typeof next.secretKey === "string" && next.secretKey.trim()
+    const rawIncomingSecret = typeof next.secretKey === "string" && next.secretKey.trim()
       ? next.secretKey.trim()
       : (typeof next.apiKey === "string" && next.apiKey.trim() ? next.apiKey.trim() : "");
-    const existingSecret = (prev.secretKey || prev.apiKey || "").trim();
+    const incomingSecret = isBrowserAutofilledVendorPassword(rawIncomingSecret) ? "" : rawIncomingSecret;
+    const rawExistingSecret = (prev.secretKey || prev.apiKey || "").trim();
+    const existingSecret = isBrowserAutofilledVendorPassword(rawExistingSecret) ? "" : rawExistingSecret;
     const resolvedSecret = incomingSecret || existingSecret;
 
-    const incomingWebhookSecret = typeof next.webhookSecret === "string" && next.webhookSecret.trim()
+    const rawIncomingWebhookSecret = typeof next.webhookSecret === "string" && next.webhookSecret.trim()
       ? next.webhookSecret.trim()
       : "";
-    const resolvedWebhookSecret = incomingWebhookSecret || (prev.webhookSecret || "").trim();
+    const incomingWebhookSecret = isBrowserAutofilledVendorPassword(rawIncomingWebhookSecret) ? "" : rawIncomingWebhookSecret;
+    const rawExistingWebhookSecret = (prev.webhookSecret || "").trim();
+    const existingWebhookSecret = isBrowserAutofilledVendorPassword(rawExistingWebhookSecret) ? "" : rawExistingWebhookSecret;
+    const resolvedWebhookSecret = incomingWebhookSecret || existingWebhookSecret;
 
     let safeBaseUrl = DALIPAY_DEFAULT_BASE_URL;
     try {
@@ -3180,7 +4195,13 @@ async function startServer() {
       safeBaseUrl = DALIPAY_DEFAULT_BASE_URL;
     }
 
-    const publicKey = (typeof next.publicKey === "string" ? next.publicKey.trim() : undefined) ?? (prev.publicKey || "");
+    const rawNextPublicKey = typeof next.publicKey === "string" ? next.publicKey.trim() : undefined;
+    const rawPrevPublicKey = typeof prev.publicKey === "string" ? prev.publicKey.trim() : "";
+    const cleanPrevPublicKey = rawPrevPublicKey.toLowerCase() === "vendor" ? "" : rawPrevPublicKey;
+    const publicKey =
+      rawNextPublicKey !== undefined
+        ? (rawNextPublicKey.toLowerCase() === "vendor" ? cleanPrevPublicKey : rawNextPublicKey)
+        : cleanPrevPublicKey;
     const environment: "sandbox" | "live" =
       next.environment === "live" || next.environment === "sandbox"
         ? next.environment
@@ -3246,10 +4267,13 @@ async function startServer() {
     const envWebhook = (process.env.DALIPAY_WEBHOOK_SECRET || "").trim();
     const envBase = (process.env.DALIPAY_BASE_URL || "").trim();
 
-    const publicKey = envPublic || (cfg.publicKey || "").trim();
-    const secretKey = envSecret || (cfg.secretKey || cfg.apiKey || "").trim();
+    const rawSavedPublic = (cfg.publicKey || "").trim();
+    const rawSavedSecret = (cfg.secretKey || cfg.apiKey || "").trim();
+    const rawSavedWebhook = (cfg.webhookSecret || "").trim();
+    const publicKey = envPublic || (rawSavedPublic.toLowerCase() === "vendor" ? "" : rawSavedPublic);
+    const secretKey = envSecret || (isBrowserAutofilledVendorPassword(rawSavedSecret) ? "" : rawSavedSecret);
     const keyId = envKeyId || (cfg.keyId || "").trim();
-    const webhookSecret = envWebhook || (cfg.webhookSecret || "").trim();
+    const webhookSecret = envWebhook || (isBrowserAutofilledVendorPassword(rawSavedWebhook) ? "" : rawSavedWebhook);
     let baseUrl = DALIPAY_DEFAULT_BASE_URL;
     try {
       baseUrl = assertSafeDaliPayBaseUrl(envBase || cfg.apiUrl || DALIPAY_DEFAULT_BASE_URL);
@@ -3456,7 +4480,7 @@ async function startServer() {
       } else {
         list.unshift(tx);
       }
-      await writeJsonAtomic(TRANSACTIONS_FILE, list.slice(0, 250));
+      await writeJsonAtomic(TRANSACTIONS_FILE, list.slice(0, 5000));
     } catch (e) {
       console.warn("Failed to write dalipay_transactions.json:", e);
     }
@@ -3524,9 +4548,8 @@ async function startServer() {
       const bType = part.businessType;
       const partTenantId = part.tenantId;
       try {
-        const raw = await fs.promises.readFile(part.filePath, "utf-8");
-        if (!raw.trim()) continue;
-        const pData = JSON.parse(raw);
+        const pData = await loadAuthoritativePartitionStoreForWrite(bType, partTenantId);
+        if (!pData || typeof pData !== "object") continue;
         const pUsers: any[] = Array.isArray(pData.users) ? pData.users : [];
         let matchedUserIdx = -1;
 
@@ -3567,7 +4590,15 @@ async function startServer() {
               userLicense: newLicense,
             };
           }
-          pData.users = pUsers;
+          // Preserve all cashiers/staff and update any stale per-user subscription copies in this tenant
+          pData.users = pUsers.map((u: any, i: number) => {
+            if (i === matchedUserIdx || !u || typeof u !== "object") return u;
+            if (String(u.role || "").toUpperCase() === "VENDOR") return u;
+            if (u.userSubscription || u.userLicense) {
+              return { ...u, tenantId: partTenantId, userSubscription: newSub, userLicense: newLicense };
+            }
+            return u;
+          });
           pData.settings = {
             ...(pData.settings || {}),
             tenantId: partTenantId,
@@ -3632,6 +4663,13 @@ async function startServer() {
     if (!requireVendor(req, res)) return;
     try {
       const s = await getGlobalServerSettings();
+      const rawSubmittedSecret = typeof req.body?.secretKey === "string" ? req.body.secretKey.trim() : "";
+      const existingRuntime = resolveDaliPayRuntimeCredentials(s?.daliPayConfig);
+      if (isBrowserAutofilledVendorPassword(rawSubmittedSecret) && !existingRuntime.secretKey) {
+        return res.status(400).json({
+          error: "Kivinjari kiliweka nenosiri la kuingia (vendor_access) badala ya DaliPay Secret Key. Tafadhali weka Secret Key yako halisi ya DaliPay (gw_sk_...) kisha uhifadhi.",
+        });
+      }
       const merged = mergeDaliPayConfig(s?.daliPayConfig, req.body || {});
       await saveGlobalServerSettings({ ...s, daliPayConfig: merged });
       const sanitized = sanitizeDaliPayConfigForClient(merged);

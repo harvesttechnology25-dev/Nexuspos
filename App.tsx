@@ -197,6 +197,38 @@ const AppContent: React.FC = () => {
     }
   }, []);
 
+  // Track real system visits once per session for Vendor geographic analytics (continents & Tanzania regions)
+  useEffect(() => {
+    try {
+      const visitPath = viewMode === 'LANDING' ? '/landing' : '/app';
+      const trackedKey = `nexus_visit_tracked_${visitPath}`;
+      if (sessionStorage.getItem(trackedKey)) return;
+      sessionStorage.setItem(trackedKey, '1');
+
+      let visitorKey = localStorage.getItem('nexus_visitor_key');
+      if (!visitorKey) {
+        visitorKey = `v_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+        localStorage.setItem('nexus_visitor_key', visitorKey);
+      }
+
+      const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+      fetch('/api/analytics/visit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          path: visitPath,
+          timezone,
+          language: navigator.language || '',
+          referrer: document.referrer || '',
+          screenWidth: window.innerWidth || 0,
+          sessionKey: visitorKey,
+        }),
+      }).catch(() => {});
+    } catch {
+      // Ignore tracking errors silently
+    }
+  }, [viewMode]);
+
   useEffect(() => {
     if (isLoading) return;
     if (!user) {
