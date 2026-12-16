@@ -2699,10 +2699,11 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           const newTypeMeta = refreshSyncIndicators(activeTenant, newType);
 
           if (isVendorUser) {
+              const { platformAnnouncement: _omitStaleAnnouncement, ...settingsWithoutAnnouncement } = scopedNewSettings;
               authFetch('/api/settings', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify(scopedNewSettings)
+                  body: JSON.stringify(settingsWithoutAnnouncement)
               }).catch(() => {});
           }
 

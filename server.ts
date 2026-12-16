@@ -1266,6 +1266,7 @@ async function startServer() {
           trialDurationDays: platformTrialDays,
         },
         ...(globalSettings.platformSiteInfo ? { platformSiteInfo: globalSettings.platformSiteInfo } : {}),
+        ...(globalSettings.platformAnnouncement ? { platformAnnouncement: globalSettings.platformAnnouncement } : {}),
         ...(globalSettings.daliPayConfig ? { daliPayConfig: sanitizeDaliPayConfigForClient(globalSettings.daliPayConfig) } : {}),
         businessType: safeType,
         tenantId: safeTenant,
@@ -2039,7 +2040,9 @@ async function startServer() {
   // Fetch global vendor announcement (consumed by business owners' header marquee & vendor portal)
   app.get("/api/announcement", async (_req, res) => {
     res.setHeader("Content-Type", "application/json");
-    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
     try {
       const s = await getGlobalServerSettings();
       res.json({

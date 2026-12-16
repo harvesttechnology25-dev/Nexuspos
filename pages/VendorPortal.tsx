@@ -132,7 +132,7 @@ const VendorPortal: React.FC = () => {
 
   useEffect(() => {
     let active = true;
-    authFetch('/api/announcement', { cache: 'no-store' })
+    authFetch(`/api/announcement?_t=${Date.now()}`, { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active || !data) return;
@@ -140,8 +140,15 @@ const VendorPortal: React.FC = () => {
         setIsAnnouncementActive(Boolean(ann?.enabled && ann?.message?.trim()));
       })
       .catch(() => {});
+
+    const onLiveAnnouncement = (evt: Event) => {
+      const ann = (evt as CustomEvent<any>).detail;
+      setIsAnnouncementActive(Boolean(ann?.enabled && ann?.message?.trim()));
+    };
+    window.addEventListener('nexus-announcement-updated', onLiveAnnouncement);
     return () => {
       active = false;
+      window.removeEventListener('nexus-announcement-updated', onLiveAnnouncement);
     };
   }, []);
   const [systemHealth, setSystemHealth] = useState<VendorSystemHealth | null>(null);

@@ -12,7 +12,7 @@ import {
   Eye,
   Trash2,
 } from 'lucide-react';
-import { authFetch } from '../services/authSession';
+import { authFetch, setSessionToken } from '../services/authSession';
 import {
   AnnouncementIntervalUnit,
   AnnouncementScrollSpeed,
@@ -68,7 +68,7 @@ export const VendorAnnouncementTab: React.FC<VendorAnnouncementTabProps> = ({
     setIsLoading(true);
     setFeedback(null);
     try {
-      const res = await authFetch('/api/announcement', { cache: 'no-store' });
+      const res = await authFetch(`/api/announcement?_t=${Date.now()}`, { cache: 'no-store' });
       const data = await res.json();
       if (res.ok && data?.announcement) {
         const merged: PlatformAnnouncement = {
@@ -97,44 +97,88 @@ export const VendorAnnouncementTab: React.FC<VendorAnnouncementTabProps> = ({
     loadAnnouncement();
   }, [loadAnnouncement]);
 
+  const postAnnouncementWithAuthRetry = async (payload: PlatformAnnouncement): Promise<Response> => {
+    let res = await authFetch('/api/vendor/announcement', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+
+    if (res.status === 401) {
+      // Attempt to restore fresh session token from HttpOnly session cookie and retry once
+      try {
+        const sessRes = await fetch('/api/auth/session', {
+          method: 'GET',
+          credentials: 'include',
+          cache: 'no-store',
+          headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        });
+        if (sessRes.ok) {
+          const sessData = await sessRes.json().catch(() => null);
+          if (sessData?.authenticated && sessData?.token) {
+            setSessionToken(sessData.token);
+            res = await authFetch('/api/vendor/announcement', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            });
+          }
+        }
+      } catch {
+        // Fall through to error handling below
+      }
+    }
+
+    return res;
+  };
+
   const handleSave = async (overrideForm?: PlatformAnnouncement) => {
-    const payload = overrideForm || form;
+    const payload = overrideForm || {
+      ...form,
+      enabled: true,
+    };
     setFeedback(null);
 
     if (payload.enabled && !payload.message.trim()) {
       setFeedback({
         type: 'error',
         text: isSw
-          ? 'Tafadhali andika ujumbe wa tangazo kabla ya kuliwasha.'
-          : 'Please enter an announcement message before enabling it.',
+          ? 'Tafadhali andika ujumbe wa tangazo kabla ya kuliwasha na kulihifadhi.'
+          : 'Please enter an announcement message before enabling and publishing.',
       });
       return;
     }
 
     setIsSaving(true);
     try {
-      const res = await authFetch('/api/vendor/announcement', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json();
+      const res = await postAnnouncementWithAuthRetry(payload);
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status === 401) {
+          throw new Error(
+            isSw
+              ? 'Kipindi chako cha kuingia (session) kimeisha. Tafadhali toka (Logout) kisha ingia tena kama Vendor.'
+              : 'Your session expired. Please log out and sign in again as Vendor.'
+          );
+        }
         throw new Error(data?.error || (isSw ? 'Imeshindwa kuhifadhi tangazo.' : 'Failed to save announcement.'));
       }
       if (data?.announcement) {
         setForm(data.announcement);
         onStatusChange?.(Boolean(data.announcement.enabled && data.announcement.message?.trim()));
+      } else {
+        setForm(payload);
+        onStatusChange?.(Boolean(payload.enabled && payload.message?.trim()));
       }
       setFeedback({
         type: 'success',
         text: payload.enabled
           ? isSw
-            ? 'Tangazo limehifadhiwa na linatembea sasa kwenye header za wamiliki wa biashara!'
-            : 'Announcement saved and broadcast live to all business owners!'
+            ? 'Tangazo limehifadhiwa (ON) na linatembea sasa kwenye header za wamiliki wa biashara!'
+            : 'Announcement saved (ON) and broadcast live to all business owners!'
           : isSw
-          ? 'Tangazo limehifadhiwa (limezimwa kwa sasa).'
-          : 'Announcement saved (currently disabled).',
+          ? 'Tangazo limezimwa (OFF) na kuhifadhiwa.'
+          : 'Announcement disabled (OFF) and saved.',
       });
     } catch (err: any) {
       setFeedback({
@@ -144,6 +188,35 @@ export const VendorAnnouncementTab: React.FC<VendorAnnouncementTabProps> = ({
     } finally {
       setIsSaving(false);
     }
+  };
+
+  const handleToggleEnabled = async () => {
+    const nextEnabled = !form.enabled;
+    if (nextEnabled && !form.message.trim()) {
+      setForm((prev) => ({ ...prev, enabled: true }));
+      setFeedback({
+        type: 'error',
+        text: isSw
+          ? 'Andika ujumbe wa tangazo hapo chini kisha bonyeza "Hifadhi & Tangaza Sasa".'
+          : 'Enter your announcement message below, then click "Save & Publish".',
+      });
+      return;
+    }
+    const updated: PlatformAnnouncement = {
+      ...form,
+      enabled: nextEnabled,
+    };
+    setForm(updated);
+    await handleSave(updated);
+  };
+
+  const handleDisableKeepMessage = async () => {
+    const disabled: PlatformAnnouncement = {
+      ...form,
+      enabled: false,
+    };
+    setForm(disabled);
+    await handleSave(disabled);
   };
 
   const handleClearAndDisable = async () => {
@@ -239,8 +312,9 @@ export const VendorAnnouncementTab: React.FC<VendorAnnouncementTabProps> = ({
 
             <button
               type="button"
-              onClick={() => setForm((prev) => ({ ...prev, enabled: !prev.enabled }))}
-              className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all shadow-sm ${
+              onClick={handleToggleEnabled}
+              disabled={isSaving}
+              className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all shadow-sm disabled:opacity-60 ${
                 form.enabled
                   ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
                   : 'bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300'
@@ -519,10 +593,27 @@ export const VendorAnnouncementTab: React.FC<VendorAnnouncementTabProps> = ({
           )}
 
           {/* Action Buttons */}
-          <div className="pt-4 border-t border-gray-100 dark:border-slate-800 flex flex-col sm:flex-row gap-3">
+          {feedback && (
+            <div
+              className={`px-3.5 py-2.5 rounded-xl border flex items-center gap-2 text-xs font-semibold ${
+                feedback.type === 'success'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+              }`}
+            >
+              {feedback.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 shrink-0" />
+              )}
+              <span>{feedback.text}</span>
+            </div>
+          )}
+
+          <div className="pt-4 border-t border-gray-100 dark:border-slate-800 flex flex-col sm:flex-row gap-2.5">
             <button
               type="button"
-              onClick={() => handleSave()}
+              onClick={() => handleSave({ ...form, enabled: true })}
               disabled={isSaving}
               className="flex-1 py-3 px-5 rounded-2xl bg-[#007AFF] hover:bg-blue-600 disabled:opacity-60 text-white font-bold text-sm shadow-md shadow-blue-500/20 flex items-center justify-center gap-2 transition-all"
             >
@@ -532,13 +623,23 @@ export const VendorAnnouncementTab: React.FC<VendorAnnouncementTabProps> = ({
 
             <button
               type="button"
+              onClick={handleDisableKeepMessage}
+              disabled={isSaving || !form.enabled}
+              className="py-3 px-4 rounded-2xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-950/60 disabled:opacity-45 text-amber-800 dark:text-amber-300 font-bold text-sm flex items-center justify-center gap-1.5 transition-all"
+              title={isSw ? 'Zima tangazo bila kufuta ujumbe' : 'Turn off announcement without clearing text'}
+            >
+              <Power className="w-4 h-4" />
+              <span>{isSw ? 'Zima' : 'Turn Off'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleClearAndDisable}
               disabled={isSaving}
-              className="py-3 px-4 rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-950/60 text-rose-700 dark:text-rose-300 font-bold text-sm flex items-center justify-center gap-1.5 transition-all"
-              title={isSw ? 'Futa na zima tangazo' : 'Clear and disable announcement'}
+              className="py-3 px-3.5 rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-950/60 text-rose-700 dark:text-rose-300 font-bold text-sm flex items-center justify-center gap-1.5 transition-all"
+              title={isSw ? 'Futa ujumbe na zima tangazo' : 'Clear message and disable announcement'}
             >
               <Trash2 className="w-4 h-4" />
-              <span>{isSw ? 'Zima' : 'Clear'}</span>
             </button>
           </div>
 

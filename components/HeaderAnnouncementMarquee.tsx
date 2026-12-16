@@ -77,7 +77,7 @@ export const HeaderAnnouncementMarquee: React.FC<HeaderAnnouncementMarqueeProps>
     let cancelled = false;
     const loadAnnouncement = async () => {
       try {
-        const res = await fetch('/api/announcement', { cache: 'no-store' });
+        const res = await fetch(`/api/announcement?_t=${Date.now()}`, { cache: 'no-store' });
         if (!res.ok) return;
         const data = await res.json();
         if (!cancelled) {
