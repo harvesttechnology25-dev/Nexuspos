@@ -111,7 +111,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           <button
             type="button"
             onClick={handleClick}
-            className={`px-3.5 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border border-emerald-200 hover:border-emerald-600 text-sm font-bold transition-all flex items-center gap-1.5 ${className}`}
+            className={`px-3 2xl:px-3.5 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border border-emerald-200 hover:border-emerald-600 text-xs 2xl:text-sm font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${className}`}
           >
             <Download className="w-4 h-4 shrink-0" />
             <span>{isSw ? 'Pakua App' : 'Download App'}</span>

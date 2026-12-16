@@ -215,15 +215,15 @@ export const NexusLanding: React.FC<NexusLandingProps> = ({ onGoToPOS, onGoToReg
           MAIN NAVIGATION BAR (Sticky Navbar)
       ========================================================================= */}
       <header className="sticky top-0 z-50 bg-white/90 backdrop-blur-md border-b border-slate-200/80 shadow-xs transition-all">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 xl:px-8 h-20 flex items-center justify-between gap-3 xl:gap-5">
           
           {/* Brand Logo */}
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-blue-600 via-indigo-600 to-blue-800 flex items-center justify-center text-white shadow-md shadow-blue-600/20">
-              <Sparkles className="w-6 h-6" />
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div className="w-10 h-10 xl:w-11 xl:h-11 rounded-2xl bg-gradient-to-br from-blue-600 via-indigo-600 to-blue-800 flex items-center justify-center text-white shadow-md shadow-blue-600/20 shrink-0">
+              <Sparkles className="w-5 h-5 xl:w-6 xl:h-6" />
             </div>
-            <div>
-              <span className="text-2xl font-black tracking-tight text-slate-900">
+            <div className="whitespace-nowrap">
+              <span className="text-xl xl:text-2xl font-black tracking-tight text-slate-900">
                 NEXUS<span className="text-blue-600">.POS</span>
               </span>
               <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 -mt-1">
@@ -233,59 +233,59 @@ export const NexusLanding: React.FC<NexusLandingProps> = ({ onGoToPOS, onGoToReg
           </div>
 
           {/* Desktop Nav Links */}
-          <nav className="hidden lg:flex items-center gap-6">
+          <nav className="hidden xl:flex items-center gap-4 2xl:gap-6 shrink-0">
             <button 
               onClick={() => scrollToSection('home')}
-              className="text-sm font-semibold text-slate-700 hover:text-blue-600 transition-colors"
+              className="text-sm font-semibold text-slate-700 hover:text-blue-600 transition-colors whitespace-nowrap shrink-0"
             >
               {isSwahili ? 'Mwanzo' : 'Home'}
             </button>
             <button 
               onClick={() => scrollToSection('kuhusu')}
-              className="text-sm font-semibold text-slate-700 hover:text-blue-600 transition-colors"
+              className="text-sm font-semibold text-slate-700 hover:text-blue-600 transition-colors whitespace-nowrap shrink-0"
             >
               {isSwahili ? 'Kuhusu Sisi' : 'About Us'}
             </button>
             <button 
               onClick={() => scrollToSection('huduma')}
-              className="text-sm font-semibold text-slate-700 hover:text-blue-600 transition-colors"
+              className="text-sm font-semibold text-slate-700 hover:text-blue-600 transition-colors whitespace-nowrap shrink-0"
             >
               {isSwahili ? 'Huduma' : 'Services'}
             </button>
             <button 
               onClick={() => scrollToSection('picha')}
-              className="text-sm font-semibold text-slate-700 hover:text-blue-600 transition-colors flex items-center gap-1.5"
+              className="text-sm font-semibold text-slate-700 hover:text-blue-600 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <span>{isSwahili ? 'Matumizi Halisi' : 'Live Showcase'}</span>
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
             </button>
             <button 
               onClick={() => scrollToSection('bei')}
-              className="text-sm font-semibold text-slate-700 hover:text-blue-600 transition-colors"
+              className="text-sm font-semibold text-slate-700 hover:text-blue-600 transition-colors whitespace-nowrap shrink-0"
             >
               {isSwahili ? 'Bei' : 'Pricing'}
             </button>
             <button 
               onClick={() => scrollToSection('pakua')}
-              className="text-sm font-semibold text-slate-700 hover:text-blue-600 transition-colors"
+              className="text-sm font-semibold text-slate-700 hover:text-blue-600 transition-colors whitespace-nowrap shrink-0"
             >
               {isSwahili ? 'Pakua' : 'Download'}
             </button>
             <button 
               onClick={() => scrollToSection('wasiliana')}
-              className="text-sm font-semibold text-slate-700 hover:text-blue-600 transition-colors"
+              className="text-sm font-semibold text-slate-700 hover:text-blue-600 transition-colors whitespace-nowrap shrink-0"
             >
               {isSwahili ? 'Wasiliana Nasi' : 'Contact Us'}
             </button>
           </nav>
 
-          {/* Action Buttons: Language Switcher, Sign In to POS & Register */}
-          <div className="hidden sm:flex items-center gap-2.5">
-            <div className="flex items-center bg-slate-100 rounded-xl p-1 border border-slate-200" role="group" aria-label="Language switcher">
+          {/* Action Buttons: Language Switcher, Download App, Sign In to POS & Register */}
+          <div className="hidden sm:flex items-center gap-2 2xl:gap-2.5 shrink-0">
+            <div className="flex items-center bg-slate-100 rounded-xl p-1 border border-slate-200 shrink-0" role="group" aria-label="Language switcher">
               <button
                 type="button"
                 onClick={() => handleLanguageChange('en')}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1 ${
+                className={`px-2 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1 whitespace-nowrap ${
                   !isSwahili
                     ? 'bg-white text-blue-600 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -297,7 +297,7 @@ export const NexusLanding: React.FC<NexusLandingProps> = ({ onGoToPOS, onGoToReg
               <button
                 type="button"
                 onClick={() => handleLanguageChange('sw')}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1 ${
+                className={`px-2 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1 whitespace-nowrap ${
                   isSwahili
                     ? 'bg-white text-blue-600 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -312,23 +312,23 @@ export const NexusLanding: React.FC<NexusLandingProps> = ({ onGoToPOS, onGoToReg
 
             <button
               onClick={onGoToPOS}
-              className="px-4 py-2.5 rounded-xl border-2 border-slate-300 hover:border-blue-600 text-slate-800 hover:text-blue-600 text-sm font-bold transition-all flex items-center gap-1.5"
+              className="px-3.5 2xl:px-4 py-2.5 rounded-xl border-2 border-slate-300 hover:border-blue-600 text-slate-800 hover:text-blue-600 text-xs 2xl:text-sm font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
-              <Store className="w-4 h-4 text-blue-600" />
+              <Store className="w-4 h-4 text-blue-600 shrink-0" />
               <span>{isUserLoggedIn ? (isSwahili ? 'Fungua POS App' : 'Open POS App') : (isSwahili ? 'Ingia kwenye POS' : 'Sign In to POS')}</span>
             </button>
 
             <button
               onClick={handleOpenRegister}
-              className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold shadow-md shadow-blue-600/25 transition-all hover:scale-[1.02] active:scale-[0.98] flex items-center gap-1.5"
+              className="px-3.5 2xl:px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs 2xl:text-sm font-bold shadow-md shadow-blue-600/25 transition-all hover:scale-[1.02] active:scale-[0.98] flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <span>{isSwahili ? 'Anza Bure' : 'Start Free'}</span>
-              <ArrowRight className="w-4 h-4" />
+              <ArrowRight className="w-4 h-4 shrink-0" />
             </button>
           </div>
 
-          {/* Mobile Controls */}
-          <div className="lg:hidden flex items-center gap-2">
+          {/* Mobile / Tablet Controls */}
+          <div className="xl:hidden flex items-center gap-2 shrink-0">
             <div className="sm:hidden flex items-center bg-slate-100 rounded-lg p-0.5 border border-slate-200">
               <button
                 type="button"
@@ -361,9 +361,9 @@ export const NexusLanding: React.FC<NexusLandingProps> = ({ onGoToPOS, onGoToReg
 
         </div>
 
-        {/* Mobile Dropdown Menu */}
+        {/* Mobile / Tablet Dropdown Menu */}
         {mobileMenuOpen && (
-          <div className="lg:hidden bg-white border-b border-slate-200 px-6 py-4 space-y-3 animate-in slide-in-from-top-2">
+          <div className="xl:hidden bg-white border-b border-slate-200 px-6 py-4 space-y-3 animate-in slide-in-from-top-2">
             <button 
               onClick={() => scrollToSection('home')} 
               className="block w-full text-left py-2 font-semibold text-slate-800"
