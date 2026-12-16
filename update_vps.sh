@@ -16,6 +16,7 @@ mkdir -p "${APP_DIR}/backups"
 
 # 1. Check GitHub first (avoid redundant backups if there are no new updates)
 if [ -d .git ]; then
+    git config core.fileMode false 2>/dev/null || true
     CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
     git fetch origin "$CURRENT_BRANCH"
     LOCAL_HASH="$(git rev-parse HEAD)"
@@ -28,9 +29,9 @@ fi
 
 # 2. Automatic Pre-Update Backup (MySQL + runtime configs/JSON/tenants) BEFORE applying update
 echo "💾 [1/4] Inachukua backup ya moja kwa moja kabla ya update..."
-if [ -x "${APP_DIR}/backup_mysql.sh" ] || [ -f "${APP_DIR}/backup_mysql.sh" ]; then
-    chmod +x "${APP_DIR}/backup_mysql.sh"
-    "${APP_DIR}/backup_mysql.sh"
+if [ -f "${APP_DIR}/backup_mysql.sh" ]; then
+    chmod +x "${APP_DIR}/backup_mysql.sh" 2>/dev/null || true
+    bash "${APP_DIR}/backup_mysql.sh"
 fi
 
 RUNTIME_FILES=()
@@ -58,6 +59,7 @@ if [ -d .git ]; then
         git stash push -m "auto-pre-update-${TIMESTAMP}" >/dev/null || true
     fi
     git pull --ff-only origin "$CURRENT_BRANCH"
+    chmod +x "${APP_DIR}"/*.sh 2>/dev/null || true
 fi
 
 # 3. Install dependencies & build with rollback protection for dist/

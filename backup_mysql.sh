@@ -61,6 +61,7 @@ mysqldump \
     -h "$MYSQL_HOST" \
     -P "$MYSQL_PORT" \
     -u "$MYSQL_USER" \
+    --no-tablespaces \
     --single-transaction \
     --quick \
     --routines \

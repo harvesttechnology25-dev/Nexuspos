@@ -91,8 +91,39 @@ export function getSettingsConfigKey(bType: string = 'RETAIL', tenantId: string 
   return t === DEFAULT_MYSQL_TENANT_ID ? `config_${bType}` : `config_${t}_${bType}`;
 }
 
+function ensureMySQLEnvLoaded(envPath = path.join(process.cwd(), '.env')): void {
+  try {
+    if (!fs.existsSync(envPath)) return;
+    const raw = fs.readFileSync(envPath, 'utf-8');
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const withoutExport = trimmed.startsWith('export ') ? trimmed.slice(7).trim() : trimmed;
+      const eqIndex = withoutExport.indexOf('=');
+      if (eqIndex <= 0) continue;
+      const key = withoutExport.slice(0, eqIndex).trim();
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+      let value = withoutExport.slice(eqIndex + 1).trim();
+      if (
+        (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
+        (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
+      ) {
+        value = value.slice(1, -1);
+      } else {
+        const hashIdx = value.indexOf(' #');
+        if (hashIdx !== -1) value = value.slice(0, hashIdx).trim();
+      }
+      if (process.env[key] === undefined) process.env[key] = value;
+    }
+  } catch (err: any) {
+    console.warn('[MySQL] Could not load .env file:', err?.message || err);
+  }
+}
+
 // Default XAMPP / VPS Configuration (.env overrides blank default mysql_config.json)
 function loadInitialConfig(): MySQLConfig {
+  ensureMySQLEnvLoaded();
+
   const envHost = process.env.MYSQL_HOST?.trim();
   const envPort = process.env.MYSQL_PORT ? parseInt(process.env.MYSQL_PORT, 10) : NaN;
   const envUser = process.env.MYSQL_USER?.trim();
@@ -164,19 +195,18 @@ function saveConfigToFile(config: MySQLConfig) {
 /**
  * Creates or refreshes the MySQL connection pool
  */
-export async function getMySQLPool(config: MySQLConfig = currentConfig): Promise<mysql.Pool | null> {
+export async function getMySQLPool(config?: MySQLConfig): Promise<mysql.Pool | null> {
   if (isInitializing) {
     return pool;
   }
 
   try {
-    if (pool && isConnected) {
+    if (pool && isConnected && !config) {
       return pool;
     }
 
     isInitializing = true;
-    currentConfig = { ...config };
-    saveConfigToFile(currentConfig);
+    currentConfig = config ? { ...config } : loadInitialConfig();
 
     // 1. First connect with a safe timeout without selecting a database to ensure database creation
     const sslOption = currentConfig.ssl ? { rejectUnauthorized: false } : undefined;
