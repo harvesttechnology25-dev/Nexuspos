@@ -292,24 +292,26 @@ const EmailReports: React.FC = () => {
                       {showDateRange && (
                           <div className="animate-in fade-in slide-in-from-top-2">
                               <label className="block text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2">Date Range</label>
-                              <div className="flex items-center space-x-2 bg-gray-50 dark:bg-slate-900/50 p-1.5 rounded-xl border border-gray-200 dark:border-slate-700 w-fit">
-                                    <div className="flex items-center px-3 py-2 bg-white dark:bg-slate-800 rounded-lg shadow-sm border dark:border-slate-700">
-                                        <Calendar className="w-4 h-4 text-gray-400 mr-2" />
+                              <div className="flex flex-col sm:flex-row sm:items-center gap-2 bg-gray-50 dark:bg-slate-900/50 p-2 sm:p-1.5 rounded-xl border border-gray-200 dark:border-slate-700 w-full sm:w-fit">
+                                    <div className="w-full sm:w-auto flex items-center gap-2 px-3 py-2 bg-white dark:bg-slate-800 rounded-lg shadow-sm border dark:border-slate-700 min-w-0">
+                                        <Calendar className="w-4 h-4 text-gray-400 shrink-0" />
+                                        <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wide sm:hidden shrink-0">From</span>
                                         <input 
                                             type="date" 
                                             value={startDate} 
                                             onChange={(e) => setStartDate(e.target.value)} 
-                                            className="bg-transparent text-sm font-semibold text-gray-900 dark:text-white outline-none cursor-pointer" 
+                                            className="bg-transparent text-sm font-semibold text-gray-900 dark:text-white outline-none cursor-pointer w-full min-w-0" 
                                         />
                                     </div>
-                                    <span className="text-gray-400 font-bold">-</span>
-                                    <div className="flex items-center px-3 py-2 bg-white dark:bg-slate-800 rounded-lg shadow-sm border dark:border-slate-700">
-                                        <Calendar className="w-4 h-4 text-gray-400 mr-2" />
+                                    <span className="hidden sm:inline text-gray-400 font-bold shrink-0">-</span>
+                                    <div className="w-full sm:w-auto flex items-center gap-2 px-3 py-2 bg-white dark:bg-slate-800 rounded-lg shadow-sm border dark:border-slate-700 min-w-0">
+                                        <Calendar className="w-4 h-4 text-gray-400 shrink-0" />
+                                        <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wide sm:hidden shrink-0">To</span>
                                         <input 
                                             type="date" 
                                             value={endDate} 
                                             onChange={(e) => setEndDate(e.target.value)} 
-                                            className="bg-transparent text-sm font-semibold text-gray-900 dark:text-white outline-none cursor-pointer" 
+                                            className="bg-transparent text-sm font-semibold text-gray-900 dark:text-white outline-none cursor-pointer w-full min-w-0" 
                                         />
                                     </div>
                               </div>

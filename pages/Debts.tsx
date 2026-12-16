@@ -338,8 +338,8 @@ const Debts: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex flex-col space-y-4 md:space-y-0 md:flex-row gap-4 items-end md:items-center">
-          <div className="flex space-x-2">
+        <div className="w-full xl:w-auto flex flex-col md:flex-row gap-3 md:gap-4 items-stretch md:items-center">
+          <div className="flex flex-wrap items-center gap-2">
             <button 
               onClick={() => window.print()} 
               className="p-3 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-gray-600 dark:text-gray-300 rounded-xl hover:bg-gray-50 dark:hover:bg-slate-700 hover:text-gray-900 dark:hover:text-white shadow-sm transition-colors"
@@ -348,14 +348,14 @@ const Debts: React.FC = () => {
             </button>
             <button 
               onClick={handleExportPDF} 
-              className="flex items-center space-x-2 px-4 py-3 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-gray-600 dark:text-gray-300 rounded-xl hover:bg-red-50 dark:hover:bg-red-900/10 hover:text-red-600 hover:border-red-100 dark:hover:border-red-900/30 shadow-sm transition-colors"
+              className="flex-1 sm:flex-none flex items-center justify-center space-x-2 px-4 py-3 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-gray-600 dark:text-gray-300 rounded-xl hover:bg-red-50 dark:hover:bg-red-900/10 hover:text-red-600 hover:border-red-100 dark:hover:border-red-900/30 shadow-sm transition-colors"
             >
               <FileText className="w-5 h-5" />
               <span className="font-semibold text-sm">PDF</span>
             </button>
             <button 
               onClick={handleExportExcel} 
-              className="flex items-center space-x-2 px-4 py-3 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-gray-600 dark:text-gray-300 rounded-xl hover:bg-green-50 dark:hover:bg-green-900/10 hover:text-green-600 hover:border-green-100 dark:hover:border-green-900/30 shadow-sm transition-colors"
+              className="flex-1 sm:flex-none flex items-center justify-center space-x-2 px-4 py-3 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-gray-600 dark:text-gray-300 rounded-xl hover:bg-green-50 dark:hover:bg-green-900/10 hover:text-green-600 hover:border-green-100 dark:hover:border-green-900/30 shadow-sm transition-colors"
             >
               <FileSpreadsheet className="w-5 h-5" />
               <span className="font-semibold text-sm">Excel</span>
@@ -364,24 +364,24 @@ const Debts: React.FC = () => {
           
           <div className="h-8 w-px bg-gray-300 dark:bg-slate-700 hidden md:block mx-2"></div>
           
-          <div className="bg-white dark:bg-slate-800 p-1.5 rounded-2xl shadow-sm border border-gray-200 dark:border-slate-700 flex items-center space-x-2">
-            <div className="flex-1 min-w-0 flex items-center space-x-3 px-4 py-2 bg-gray-50 dark:bg-slate-900/50 rounded-xl border border-gray-100 dark:border-slate-800 hover:bg-gray-100 dark:hover:bg-slate-800 transition-colors cursor-pointer relative">
-              <span className="text-xs font-bold text-gray-400 uppercase tracking-wide">{t('From')}</span>
+          <div className="w-full md:w-auto bg-white dark:bg-slate-800 p-2 sm:p-1.5 rounded-2xl shadow-sm border border-gray-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center gap-2">
+            <div className="w-full sm:flex-1 min-w-0 flex items-center gap-2.5 px-3 py-2 bg-gray-50 dark:bg-slate-900/50 rounded-xl border border-gray-100 dark:border-slate-800 hover:bg-gray-100 dark:hover:bg-slate-800 transition-colors cursor-pointer relative">
+              <span className="text-xs font-bold text-gray-400 uppercase tracking-wide shrink-0">{t('From')}</span>
               <input 
                 type="date" 
                 value={startDate} 
                 onChange={(e) => setStartDate(e.target.value)} 
-                className="bg-transparent text-sm font-semibold text-gray-900 dark:text-white outline-none cursor-pointer z-10 w-full" 
+                className="bg-transparent text-sm font-semibold text-gray-900 dark:text-white outline-none cursor-pointer z-10 w-full min-w-0 flex-1" 
               />
             </div>
-            <div className="w-4 h-[2px] bg-gray-200 dark:bg-slate-700 rounded-full"></div>
-            <div className="flex-1 min-w-0 flex items-center space-x-3 px-4 py-2 bg-gray-50 dark:bg-slate-900/50 rounded-xl border border-gray-100 dark:border-slate-800 hover:bg-gray-100 dark:hover:bg-slate-800 transition-colors cursor-pointer relative">
-              <span className="text-xs font-bold text-gray-400 uppercase tracking-wide">{t('To')}</span>
+            <div className="hidden sm:block w-4 h-[2px] bg-gray-200 dark:bg-slate-700 rounded-full shrink-0"></div>
+            <div className="w-full sm:flex-1 min-w-0 flex items-center gap-2.5 px-3 py-2 bg-gray-50 dark:bg-slate-900/50 rounded-xl border border-gray-100 dark:border-slate-800 hover:bg-gray-100 dark:hover:bg-slate-800 transition-colors cursor-pointer relative">
+              <span className="text-xs font-bold text-gray-400 uppercase tracking-wide shrink-0">{t('To')}</span>
               <input 
                 type="date" 
                 value={endDate} 
                 onChange={(e) => setEndDate(e.target.value)} 
-                className="bg-transparent text-sm font-semibold text-gray-900 dark:text-white outline-none cursor-pointer z-10 w-full" 
+                className="bg-transparent text-sm font-semibold text-gray-900 dark:text-white outline-none cursor-pointer z-10 w-full min-w-0 flex-1" 
               />
             </div>
           </div>

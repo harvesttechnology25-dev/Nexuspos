@@ -757,24 +757,24 @@ const Sales: React.FC = () => {
             </p>
           </div>
 
-          <div className="flex flex-col space-y-4 md:space-y-0 md:flex-row gap-4 items-end md:items-center">
-              <div className="flex space-x-2">
+          <div className="w-full xl:w-auto flex flex-col md:flex-row gap-3 md:gap-4 items-stretch md:items-center">
+              <div className="flex flex-wrap items-center gap-2">
                   <button onClick={handlePrint} className="p-3 bg-white border border-gray-200 text-gray-600 rounded-xl hover:bg-gray-50 hover:text-gray-900 shadow-sm transition-colors"><Printer className="w-5 h-5" /></button>
-                  <button onClick={handleExportPDF} className="flex items-center space-x-2 px-4 py-3 bg-white border border-gray-200 text-gray-600 rounded-xl hover:bg-red-50 hover:text-red-600 hover:border-red-100 shadow-sm transition-colors"><FileText className="w-5 h-5" /><span className="font-semibold text-sm">PDF</span></button>
-                  <button onClick={handleExportExcel} className="flex items-center space-x-2 px-4 py-3 bg-white border border-gray-200 text-gray-600 rounded-xl hover:bg-green-50 hover:text-green-600 hover:border-green-100 shadow-sm transition-colors"><FileSpreadsheet className="w-5 h-5" /><span className="font-semibold text-sm">Excel</span></button>
+                  <button onClick={handleExportPDF} className="flex-1 sm:flex-none flex items-center justify-center space-x-2 px-4 py-3 bg-white border border-gray-200 text-gray-600 rounded-xl hover:bg-red-50 hover:text-red-600 hover:border-red-100 shadow-sm transition-colors"><FileText className="w-5 h-5" /><span className="font-semibold text-sm">PDF</span></button>
+                  <button onClick={handleExportExcel} className="flex-1 sm:flex-none flex items-center justify-center space-x-2 px-4 py-3 bg-white border border-gray-200 text-gray-600 rounded-xl hover:bg-green-50 hover:text-green-600 hover:border-green-100 shadow-sm transition-colors"><FileSpreadsheet className="w-5 h-5" /><span className="font-semibold text-sm">Excel</span></button>
               </div>
               
               <div className="h-8 w-px bg-gray-300 hidden md:block mx-2"></div>
               
-              <div className="bg-white p-1.5 rounded-2xl shadow-sm border border-gray-200 flex items-center space-x-2">
-                  <div className="flex-1 min-w-0 flex items-center space-x-3 px-4 py-2 bg-gray-50 rounded-xl border border-gray-100 hover:bg-gray-100 transition-colors cursor-pointer relative">
-                      <span className="text-xs font-bold text-gray-400 uppercase tracking-wide">{t('From')}</span>
-                      <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="bg-transparent text-sm font-semibold text-gray-900 outline-none cursor-pointer z-10 w-full" />
+              <div className="w-full md:w-auto bg-white p-2 sm:p-1.5 rounded-2xl shadow-sm border border-gray-200 flex flex-col sm:flex-row sm:items-center gap-2">
+                  <div className="w-full sm:flex-1 min-w-0 flex items-center gap-2.5 px-3 py-2 bg-gray-50 rounded-xl border border-gray-100 hover:bg-gray-100 transition-colors cursor-pointer relative">
+                      <span className="text-xs font-bold text-gray-400 uppercase tracking-wide shrink-0">{t('From')}</span>
+                      <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="bg-transparent text-sm font-semibold text-gray-900 outline-none cursor-pointer z-10 w-full min-w-0 flex-1" />
                   </div>
-                  <div className="w-4 h-[2px] bg-gray-200 rounded-full"></div>
-                  <div className="flex-1 min-w-0 flex items-center space-x-3 px-4 py-2 bg-gray-50 rounded-xl border border-gray-100 hover:bg-gray-100 transition-colors cursor-pointer relative">
-                      <span className="text-xs font-bold text-gray-400 uppercase tracking-wide">{t('To')}</span>
-                      <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="bg-transparent text-sm font-semibold text-gray-900 outline-none cursor-pointer z-10 w-full" />
+                  <div className="hidden sm:block w-4 h-[2px] bg-gray-200 rounded-full shrink-0"></div>
+                  <div className="w-full sm:flex-1 min-w-0 flex items-center gap-2.5 px-3 py-2 bg-gray-50 rounded-xl border border-gray-100 hover:bg-gray-100 transition-colors cursor-pointer relative">
+                      <span className="text-xs font-bold text-gray-400 uppercase tracking-wide shrink-0">{t('To')}</span>
+                      <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="bg-transparent text-sm font-semibold text-gray-900 outline-none cursor-pointer z-10 w-full min-w-0 flex-1" />
                   </div>
               </div>
           </div>
@@ -857,7 +857,7 @@ const Sales: React.FC = () => {
               <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
                   <div className="relative group w-full md:w-auto">
                       <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-gray-400"><List className="w-4 h-4" /></div>
-                      <select value={itemsPerPage} onChange={(e) => setItemsPerPage(e.target.value === 'all' ? 'all' : Number(e.target.value))} className="appearance-none bg-white border border-gray-200 text-gray-900 text-sm font-semibold rounded-xl pl-9 pr-8 py-2.5 outline-none focus:bg-gray-50 transition-all cursor-pointer min-w-[120px]">
+                      <select value={itemsPerPage} onChange={(e) => setItemsPerPage(e.target.value === 'all' ? 'all' : Number(e.target.value))} className="w-full md:w-auto appearance-none bg-white border border-gray-200 text-gray-900 text-sm font-semibold rounded-xl pl-9 pr-8 py-2.5 outline-none focus:bg-gray-50 transition-all cursor-pointer min-w-0 md:min-w-[120px]">
                           <option value={10}>10 items</option>
                           <option value={20}>20 items</option>
                           <option value={30}>30 items</option>
@@ -880,7 +880,7 @@ const Sales: React.FC = () => {
                               setSelectedPaymentMethod(e.target.value);
                               setSelectedPaymentChannel('all');
                           }} 
-                          className="appearance-none bg-white border border-gray-200 text-gray-900 text-sm font-semibold rounded-xl pl-9 pr-8 py-2.5 outline-none focus:bg-gray-50 transition-all cursor-pointer min-w-[150px]"
+                          className="w-full md:w-auto appearance-none bg-white border border-gray-200 text-gray-900 text-sm font-semibold rounded-xl pl-9 pr-8 py-2.5 outline-none focus:bg-gray-50 transition-all cursor-pointer min-w-0 md:min-w-[150px]"
                       >
                           <option value="all">{settings.language === 'sw' ? 'Njia Zote za Malipo' : 'All Payment Methods'}</option>
                           <option value={PaymentMethod.CASH}>{settings.language === 'sw' ? 'Cash (Taslimu)' : 'Cash'}</option>
@@ -899,7 +899,7 @@ const Sales: React.FC = () => {
                           <select 
                               value={selectedPaymentChannel} 
                               onChange={(e) => setSelectedPaymentChannel(e.target.value)} 
-                              className={`appearance-none bg-white border text-sm font-semibold rounded-xl pl-9 pr-8 py-2.5 outline-none focus:bg-gray-50 transition-all cursor-pointer min-w-[160px] ${
+                              className={`w-full md:w-auto appearance-none bg-white border text-sm font-semibold rounded-xl pl-9 pr-8 py-2.5 outline-none focus:bg-gray-50 transition-all cursor-pointer min-w-0 md:min-w-[160px] ${
                                   selectedPaymentChannel !== 'all' 
                                       ? 'border-blue-500 ring-2 ring-blue-100 text-blue-900 font-bold bg-blue-50/20' 
                                       : 'border-gray-200 text-gray-900'
@@ -925,7 +925,7 @@ const Sales: React.FC = () => {
                           <select 
                               value={selectedPaymentChannel} 
                               onChange={(e) => setSelectedPaymentChannel(e.target.value)} 
-                              className={`appearance-none bg-white border text-sm font-semibold rounded-xl pl-9 pr-8 py-2.5 outline-none focus:bg-gray-50 transition-all cursor-pointer min-w-[160px] ${
+                              className={`w-full md:w-auto appearance-none bg-white border text-sm font-semibold rounded-xl pl-9 pr-8 py-2.5 outline-none focus:bg-gray-50 transition-all cursor-pointer min-w-0 md:min-w-[160px] ${
                                   selectedPaymentChannel !== 'all' 
                                       ? 'border-indigo-500 ring-2 ring-indigo-100 text-indigo-900 font-bold bg-indigo-50/20' 
                                       : 'border-gray-200 text-gray-900'
@@ -945,7 +945,7 @@ const Sales: React.FC = () => {
                   {/* Cashier Filter */}
                   <div className="relative group w-full md:w-auto">
                       <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-gray-400"><User className="w-4 h-4" /></div>
-                      <select value={selectedCashier} onChange={(e) => setSelectedCashier(e.target.value)} className="appearance-none bg-white border border-gray-200 text-gray-900 text-sm font-semibold rounded-xl pl-9 pr-8 py-2.5 outline-none focus:bg-gray-50 transition-all cursor-pointer min-w-[140px]">
+                      <select value={selectedCashier} onChange={(e) => setSelectedCashier(e.target.value)} className="w-full md:w-auto appearance-none bg-white border border-gray-200 text-gray-900 text-sm font-semibold rounded-xl pl-9 pr-8 py-2.5 outline-none focus:bg-gray-50 transition-all cursor-pointer min-w-0 md:min-w-[140px]">
                           <option value="all">All Cashiers</option>
                           {cashiers.map(c => <option key={c} value={c}>{c}</option>)}
                       </select>
@@ -961,7 +961,7 @@ const Sales: React.FC = () => {
                           <select 
                               value={selectedWasher} 
                               onChange={(e) => setSelectedWasher(e.target.value)} 
-                              className={`appearance-none border text-sm font-semibold rounded-xl pl-9 pr-8 py-2.5 outline-none transition-all cursor-pointer min-w-[150px] ${
+                              className={`w-full md:w-auto appearance-none border text-sm font-semibold rounded-xl pl-9 pr-8 py-2.5 outline-none transition-all cursor-pointer min-w-0 md:min-w-[150px] ${
                                   selectedWasher !== 'all' 
                                       ? 'bg-cyan-50 border-cyan-300 text-cyan-900 ring-2 ring-cyan-100 font-bold' 
                                       : 'bg-white border-gray-200 text-gray-900 hover:bg-gray-50'
@@ -976,7 +976,7 @@ const Sales: React.FC = () => {
 
                   {/* Category Filter */}
                   <div className="relative group w-full md:w-auto">
-                      <select value={selectedCategory} onChange={(e) => {setSelectedCategory(e.target.value); setSelectedProduct('all')}} className="appearance-none bg-white border border-gray-200 text-gray-900 text-sm font-semibold rounded-xl pl-4 pr-8 py-2.5 outline-none focus:bg-gray-50 transition-all cursor-pointer min-w-[140px]">
+                      <select value={selectedCategory} onChange={(e) => {setSelectedCategory(e.target.value); setSelectedProduct('all')}} className="w-full md:w-auto appearance-none bg-white border border-gray-200 text-gray-900 text-sm font-semibold rounded-xl pl-4 pr-8 py-2.5 outline-none focus:bg-gray-50 transition-all cursor-pointer min-w-0 md:min-w-[140px]">
                           <option value="all">All Categories</option>
                           {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
                       </select>
@@ -991,7 +991,7 @@ const Sales: React.FC = () => {
                               setIsProductDropdownOpen(!isProductDropdownOpen);
                               setProductSearchQuery('');
                           }}
-                          className={`flex items-center justify-between gap-2 bg-white border text-sm font-semibold rounded-xl pl-3.5 pr-3 py-2.5 outline-none transition-all cursor-pointer w-full md:w-auto min-w-[160px] max-w-[240px] text-left ${
+                          className={`flex items-center justify-between gap-2 bg-white border text-sm font-semibold rounded-xl pl-3.5 pr-3 py-2.5 outline-none transition-all cursor-pointer w-full md:w-auto min-w-0 md:min-w-[160px] md:max-w-[240px] text-left ${
                               selectedProduct !== 'all' 
                                   ? 'border-blue-500 ring-2 ring-blue-100 bg-blue-50/20 text-blue-900' 
                                   : 'border-gray-200 text-gray-900 hover:bg-gray-50'
@@ -1027,7 +1027,7 @@ const Sales: React.FC = () => {
 
                       {/* Dropdown Menu */}
                       {isProductDropdownOpen && (
-                          <div className="absolute left-0 mt-2 w-72 sm:w-80 bg-white rounded-2xl shadow-2xl border border-gray-100 p-2 z-50">
+                          <div className="absolute left-0 mt-2 w-full sm:w-80 max-w-[calc(100vw-2rem)] bg-white rounded-2xl shadow-2xl border border-gray-100 p-2 z-50">
                               {/* Search Input Box */}
                               <div className="relative mb-2">
                                   <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />

@@ -602,9 +602,9 @@ const Performance: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex flex-col space-y-4 md:space-y-0 md:flex-row gap-4 items-end md:items-center">
+        <div className="w-full xl:w-auto flex flex-col md:flex-row gap-3 md:gap-4 items-stretch md:items-center">
             {/* Export Actions */}
-            <div className="flex space-x-2">
+            <div className="flex flex-wrap items-center gap-2">
                 <button 
                     onClick={handlePrint}
                     className="p-3 bg-white border border-gray-200 text-gray-600 rounded-xl hover:bg-gray-50 hover:text-gray-900 shadow-sm transition-colors"
@@ -614,7 +614,7 @@ const Performance: React.FC = () => {
                 </button>
                 <button 
                     onClick={handleExportPDF}
-                    className="flex items-center space-x-2 px-4 py-3 bg-white border border-gray-200 text-gray-600 rounded-xl hover:bg-red-50 hover:text-red-600 hover:border-red-100 shadow-sm transition-colors"
+                    className="flex-1 sm:flex-none flex items-center justify-center space-x-2 px-4 py-3 bg-white border border-gray-200 text-gray-600 rounded-xl hover:bg-red-50 hover:text-red-600 hover:border-red-100 shadow-sm transition-colors"
                     title="Export PDF"
                 >
                     <FileText className="w-5 h-5" />
@@ -622,7 +622,7 @@ const Performance: React.FC = () => {
                 </button>
                 <button 
                     onClick={handleExportExcel}
-                    className="flex items-center space-x-2 px-4 py-3 bg-white border border-gray-200 text-gray-600 rounded-xl hover:bg-green-50 hover:text-green-600 hover:border-green-100 shadow-sm transition-colors"
+                    className="flex-1 sm:flex-none flex items-center justify-center space-x-2 px-4 py-3 bg-white border border-gray-200 text-gray-600 rounded-xl hover:bg-green-50 hover:text-green-600 hover:border-green-100 shadow-sm transition-colors"
                     title="Export Excel"
                 >
                     <FileSpreadsheet className="w-5 h-5" />
@@ -633,14 +633,14 @@ const Performance: React.FC = () => {
             <div className="h-8 w-px bg-gray-300 hidden md:block mx-2"></div>
 
              {/* Filters Toolbar */}
-            <div className="bg-white p-1.5 rounded-2xl shadow-sm border border-gray-200 flex flex-col md:flex-row md:flex-wrap items-center gap-2">
+            <div className="w-full md:w-auto bg-white p-2.5 md:p-1.5 rounded-2xl shadow-sm border border-gray-200 flex flex-col md:flex-row md:flex-wrap items-stretch md:items-center gap-2">
                 <div className="px-3 py-2 flex items-center text-gray-400 hidden md:flex">
                     <Filter className="w-4 h-4" />
                 </div>
                 
                 <div className="relative group w-full md:w-auto">
                     <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-gray-400"><List className="w-4 h-4" /></div>
-                    <select value={itemsPerPage} onChange={(e) => setItemsPerPage(e.target.value === 'all' ? 'all' : Number(e.target.value))} className="appearance-none bg-gray-50 border border-gray-100 text-gray-900 text-sm font-semibold rounded-xl pl-9 pr-8 py-2.5 outline-none focus:bg-gray-100 transition-all cursor-pointer min-w-[120px]">
+                    <select value={itemsPerPage} onChange={(e) => setItemsPerPage(e.target.value === 'all' ? 'all' : Number(e.target.value))} className="w-full md:w-auto appearance-none bg-gray-50 border border-gray-100 text-gray-900 text-sm font-semibold rounded-xl pl-9 pr-8 py-2.5 outline-none focus:bg-gray-100 transition-all cursor-pointer min-w-0 md:min-w-[120px]">
                         <option value={10}>10 items</option>
                         <option value={20}>20 items</option>
                         <option value={30}>30 items</option>
@@ -657,7 +657,7 @@ const Performance: React.FC = () => {
                     <select 
                         value={selectedCashier}
                         onChange={(e) => setSelectedCashier(e.target.value)}
-                        className="w-full md:w-auto appearance-none bg-gray-50 border border-gray-100 text-gray-900 text-sm font-semibold rounded-xl pl-10 pr-8 py-2.5 outline-none focus:bg-gray-100 transition-all cursor-pointer min-w-[160px]"
+                        className="w-full md:w-auto appearance-none bg-gray-50 border border-gray-100 text-gray-900 text-sm font-semibold rounded-xl pl-10 pr-8 py-2.5 outline-none focus:bg-gray-100 transition-all cursor-pointer min-w-0 md:min-w-[160px]"
                     >
                         <option value="all">All Cashiers</option>
                         {cashiers.map(name => <option key={name} value={name}>{name}</option>)}
@@ -674,7 +674,7 @@ const Performance: React.FC = () => {
                         <select 
                             value={selectedWasher}
                             onChange={(e) => setSelectedWasher(e.target.value)}
-                            className={`w-full md:w-auto appearance-none border text-sm font-semibold rounded-xl pl-10 pr-8 py-2.5 outline-none transition-all cursor-pointer min-w-[160px] ${
+                            className={`w-full md:w-auto appearance-none border text-sm font-semibold rounded-xl pl-10 pr-8 py-2.5 outline-none transition-all cursor-pointer min-w-0 md:min-w-[160px] ${
                                 selectedWasher !== 'all'
                                     ? 'bg-cyan-50 border-cyan-300 text-cyan-950 font-bold ring-2 ring-cyan-100'
                                     : 'bg-gray-50 border-gray-100 text-gray-900 hover:bg-gray-100'
@@ -692,7 +692,7 @@ const Performance: React.FC = () => {
                     <select 
                         value={selectedCategory}
                         onChange={handleCategoryChange}
-                        className="w-full md:w-auto appearance-none bg-gray-50 border border-gray-100 text-gray-900 text-sm font-semibold rounded-xl px-4 py-2.5 pr-8 outline-none focus:bg-gray-100 transition-all cursor-pointer min-w-[140px]"
+                        className="w-full md:w-auto appearance-none bg-gray-50 border border-gray-100 text-gray-900 text-sm font-semibold rounded-xl px-4 py-2.5 pr-8 outline-none focus:bg-gray-100 transition-all cursor-pointer min-w-0 md:min-w-[140px]"
                     >
                         <option value="all">All Categories</option>
                         {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
@@ -706,7 +706,7 @@ const Performance: React.FC = () => {
                         <button
                             type="button"
                             onClick={() => setIsProductFilterOpen(!isProductFilterOpen)}
-                            className="w-full md:w-auto bg-gray-50 border border-gray-100 hover:border-blue-400 text-gray-900 text-sm font-semibold rounded-xl px-4 py-2.5 outline-none flex items-center justify-between transition-all cursor-pointer min-w-[150px]"
+                            className="w-full md:w-auto bg-gray-50 border border-gray-100 hover:border-blue-400 text-gray-900 text-sm font-semibold rounded-xl px-4 py-2.5 outline-none flex items-center justify-between transition-all cursor-pointer min-w-0 md:min-w-[150px]"
                             title={isSw ? 'Chuja kwa bidhaa' : 'Filter by product'}
                         >
                             <div className="flex items-center space-x-2 truncate">
@@ -716,7 +716,7 @@ const Performance: React.FC = () => {
                             <ChevronDown className={`w-4 h-4 text-gray-400 shrink-0 ml-2 transition-transform ${isProductFilterOpen ? 'rotate-180 text-blue-500' : ''}`} />
                         </button>
                     ) : (
-                        <div className="w-full md:w-auto bg-blue-50 border border-blue-200 text-blue-900 text-sm font-bold rounded-xl px-3 py-1.5 flex items-center justify-between min-w-[150px] max-w-[240px]">
+                        <div className="w-full md:w-auto bg-blue-50 border border-blue-200 text-blue-900 text-sm font-bold rounded-xl px-3 py-1.5 flex items-center justify-between min-w-0 md:min-w-[150px] md:max-w-[240px]">
                             <button
                                 type="button"
                                 onClick={() => setIsProductFilterOpen(!isProductFilterOpen)}
@@ -742,7 +742,7 @@ const Performance: React.FC = () => {
 
                     {/* Popover Menu with internal Product Search */}
                     {isProductFilterOpen && (
-                        <div className="absolute left-0 md:right-auto mt-2 w-72 sm:w-80 bg-white rounded-2xl shadow-2xl border border-gray-200 z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+                        <div className="absolute left-0 md:right-auto mt-2 w-full sm:w-80 max-w-[calc(100vw-2rem)] bg-white rounded-2xl shadow-2xl border border-gray-200 z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
                             {/* Search Input Bar */}
                             <div className="p-2.5 border-b border-gray-100 bg-gray-50/80">
                                 <div className="relative">
@@ -865,13 +865,13 @@ const Performance: React.FC = () => {
                 </div>
 
                 {/* Quick Date Presets & Date Filter */}
-                <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+                <div className="flex flex-col md:flex-row md:flex-wrap items-stretch md:items-center gap-2 w-full md:w-auto">
                     {/* Quick Preset Buttons */}
-                    <div className="flex items-center bg-gray-50 p-1 rounded-xl border border-gray-100 text-xs font-bold text-gray-500 overflow-x-auto">
+                    <div className="w-full md:w-auto grid grid-cols-4 sm:flex sm:items-center gap-1 bg-gray-50 p-1 rounded-xl border border-gray-100 text-xs font-bold text-gray-500">
                         <button
                             type="button"
                             onClick={() => handleDatePreset('TODAY')}
-                            className={`px-2.5 py-1.5 rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                            className={`px-2 sm:px-2.5 py-1.5 rounded-lg transition-all cursor-pointer text-center truncate ${
                                 startDate === getLocalDate(today) && endDate === getLocalDate(today)
                                     ? 'bg-white text-blue-600 shadow-sm font-black'
                                     : 'hover:text-gray-900 hover:bg-gray-100/60'
@@ -882,45 +882,45 @@ const Performance: React.FC = () => {
                         <button
                             type="button"
                             onClick={() => handleDatePreset('7DAYS')}
-                            className="px-2.5 py-1.5 rounded-lg hover:text-gray-900 hover:bg-gray-100/60 transition-all cursor-pointer whitespace-nowrap"
+                            className="px-2 sm:px-2.5 py-1.5 rounded-lg hover:text-gray-900 hover:bg-gray-100/60 transition-all cursor-pointer text-center truncate"
                         >
                             {isSw ? 'Siku 7' : '7 Days'}
                         </button>
                         <button
                             type="button"
                             onClick={() => handleDatePreset('30DAYS')}
-                            className="px-2.5 py-1.5 rounded-lg hover:text-gray-900 hover:bg-gray-100/60 transition-all cursor-pointer whitespace-nowrap"
+                            className="px-2 sm:px-2.5 py-1.5 rounded-lg hover:text-gray-900 hover:bg-gray-100/60 transition-all cursor-pointer text-center truncate"
                         >
                             {isSw ? 'Siku 30' : '30 Days'}
                         </button>
                         <button
                             type="button"
                             onClick={() => handleDatePreset('THIS_MONTH')}
-                            className="px-2.5 py-1.5 rounded-lg hover:text-gray-900 hover:bg-gray-100/60 transition-all cursor-pointer whitespace-nowrap"
+                            className="px-2 sm:px-2.5 py-1.5 rounded-lg hover:text-gray-900 hover:bg-gray-100/60 transition-all cursor-pointer text-center truncate"
                         >
                             {isSw ? 'Mwezi Huu' : 'This Month'}
                         </button>
                     </div>
 
                     {/* Date Inputs */}
-                    <div className="flex items-center space-x-1.5 flex-1 md:flex-none">
-                        <div className="flex items-center space-x-2 px-3 py-2 bg-gray-50 rounded-xl border border-gray-100 hover:bg-gray-100 transition-colors group cursor-pointer relative">
-                            <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wide">{isSw ? 'Kuanzia' : 'From'}</span>
+                    <div className="w-full md:w-auto flex flex-col sm:flex-row sm:items-center gap-2">
+                        <div className="w-full sm:flex-1 md:flex-none min-w-0 flex items-center gap-2 px-3 py-2 bg-gray-50 rounded-xl border border-gray-100 hover:bg-gray-100 transition-colors group cursor-pointer relative">
+                            <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wide shrink-0">{isSw ? 'Kuanzia' : 'From'}</span>
                             <input 
                                 type="date" 
                                 value={startDate}
                                 onChange={(e) => setStartDate(e.target.value)}
-                                className="bg-transparent text-xs sm:text-sm font-semibold text-gray-900 outline-none cursor-pointer z-10"
+                                className="bg-transparent text-xs sm:text-sm font-semibold text-gray-900 outline-none cursor-pointer z-10 w-full min-w-0 flex-1"
                             />
                         </div>
-                        <div className="w-2.5 h-[2px] bg-gray-300 rounded-full"></div>
-                        <div className="flex items-center space-x-2 px-3 py-2 bg-gray-50 rounded-xl border border-gray-100 hover:bg-gray-100 transition-colors group cursor-pointer relative">
-                            <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wide">{isSw ? 'Mpaka' : 'To'}</span>
+                        <div className="hidden sm:block w-2.5 h-[2px] bg-gray-300 rounded-full shrink-0"></div>
+                        <div className="w-full sm:flex-1 md:flex-none min-w-0 flex items-center gap-2 px-3 py-2 bg-gray-50 rounded-xl border border-gray-100 hover:bg-gray-100 transition-colors group cursor-pointer relative">
+                            <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wide shrink-0">{isSw ? 'Mpaka' : 'To'}</span>
                             <input 
                                 type="date" 
                                 value={endDate}
                                 onChange={(e) => setEndDate(e.target.value)}
-                                className="bg-transparent text-xs sm:text-sm font-semibold text-gray-900 outline-none cursor-pointer z-10"
+                                className="bg-transparent text-xs sm:text-sm font-semibold text-gray-900 outline-none cursor-pointer z-10 w-full min-w-0 flex-1"
                             />
                         </div>
                     </div>

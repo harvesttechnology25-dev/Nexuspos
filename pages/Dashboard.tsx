@@ -277,42 +277,44 @@ const Dashboard: React.FC = () => {
           <p className="text-gray-500 mt-2 text-lg">{t('Financial Overview')}</p>
         </div>
         
-        <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
+        <div className="flex flex-wrap items-stretch sm:items-center gap-3 w-full md:w-auto">
             {/* Quick Month Selectors */}
-            <div className="flex bg-white p-1 rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+            <div className="flex bg-white p-1 rounded-xl border border-gray-200 shadow-sm overflow-hidden w-full sm:w-auto">
                 <button 
                     onClick={() => handleMonthSelect(-1)}
-                    className="px-3 py-1.5 text-xs font-bold text-gray-500 hover:text-gray-900 hover:bg-gray-50 rounded-lg transition-all"
+                    className="flex-1 sm:flex-none px-3 py-2 sm:py-1.5 text-xs font-bold text-gray-500 hover:text-gray-900 hover:bg-gray-50 rounded-lg transition-all whitespace-nowrap"
                 >
                     {t('Last Month')}
                 </button>
                 <button 
                     onClick={() => handleMonthSelect(0)}
-                    className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${startDate === getLocalDate(firstDayOfMonth) ? 'bg-primary text-white' : 'text-gray-500 hover:text-gray-900 hover:bg-gray-50'}`}
+                    className={`flex-1 sm:flex-none px-3 py-2 sm:py-1.5 text-xs font-bold rounded-lg transition-all whitespace-nowrap ${startDate === getLocalDate(firstDayOfMonth) ? 'bg-primary text-white' : 'text-gray-500 hover:text-gray-900 hover:bg-gray-50'}`}
                 >
                     {t('This Month')}
                 </button>
             </div>
 
             {/* Manual Date Range */}
-            <div className="bg-white p-1.5 rounded-2xl shadow-sm border border-gray-200 flex items-center space-x-2">
-                <div className="flex items-center space-x-2 px-3 py-2 bg-gray-50 rounded-xl border border-gray-100 hover:bg-gray-100 transition-colors">
-                    <Calendar className="w-4 h-4 text-gray-400" />
+            <div className="w-full sm:w-auto bg-white p-2 sm:p-1.5 rounded-2xl shadow-sm border border-gray-200 flex flex-col sm:flex-row sm:items-center gap-2">
+                <div className="w-full sm:w-auto flex-1 min-w-0 flex items-center gap-2 px-3 py-2 bg-gray-50 rounded-xl border border-gray-100 hover:bg-gray-100 transition-colors">
+                    <Calendar className="w-4 h-4 text-gray-400 shrink-0" />
+                    <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wide sm:hidden shrink-0">{t('From')}</span>
                     <input 
                         type="date" 
                         value={startDate} 
                         onChange={(e) => setStartDate(e.target.value)} 
-                        className="bg-transparent text-sm font-semibold text-gray-900 outline-none cursor-pointer" 
+                        className="bg-transparent text-sm font-semibold text-gray-900 outline-none cursor-pointer w-full min-w-0" 
                     />
                 </div>
-                <span className="text-gray-300 font-bold">-</span>
-                <div className="flex items-center space-x-2 px-3 py-2 bg-gray-50 rounded-xl border border-gray-100 hover:bg-gray-100 transition-colors">
-                    <Calendar className="w-4 h-4 text-gray-400" />
+                <span className="hidden sm:inline text-gray-300 font-bold shrink-0">-</span>
+                <div className="w-full sm:w-auto flex-1 min-w-0 flex items-center gap-2 px-3 py-2 bg-gray-50 rounded-xl border border-gray-100 hover:bg-gray-100 transition-colors">
+                    <Calendar className="w-4 h-4 text-gray-400 shrink-0" />
+                    <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wide sm:hidden shrink-0">{t('To')}</span>
                     <input 
                         type="date" 
                         value={endDate} 
                         onChange={(e) => setEndDate(e.target.value)} 
-                        className="bg-transparent text-sm font-semibold text-gray-900 outline-none cursor-pointer" 
+                        className="bg-transparent text-sm font-semibold text-gray-900 outline-none cursor-pointer w-full min-w-0" 
                     />
                 </div>
             </div>
@@ -320,7 +322,7 @@ const Dashboard: React.FC = () => {
             <button 
               onClick={handleAskAI}
               disabled={loadingAi}
-              className="ios-btn flex items-center space-x-2 bg-gradient-to-r from-purple-500 to-indigo-600 text-white px-6 py-3 rounded-full shadow-lg shadow-purple-500/30 hover:scale-105 disabled:opacity-70 h-[46px]"
+              className="ios-btn w-full sm:w-auto flex items-center justify-center space-x-2 bg-gradient-to-r from-purple-500 to-indigo-600 text-white px-6 py-3 rounded-full shadow-lg shadow-purple-500/30 hover:scale-105 disabled:opacity-70 h-[46px]"
             >
                 {loadingAi ? <Loader2 className="w-5 h-5 animate-spin" /> : <Sparkles className="w-5 h-5" />}
                 <span className="font-semibold">{t('Ask AI')}</span>
