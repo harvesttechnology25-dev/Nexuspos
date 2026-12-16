@@ -2,12 +2,13 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useStore } from '../context/StoreContext';
 import { authFetch } from '../services/authSession';
-import { ShieldCheck, Calendar, Crown, Copy, Check, Store, Utensils, Pill, Printer, AlertCircle, Coins, Banknote, Car, Users, Plus, KeyRound, CreditCard, RefreshCw, Smartphone, CheckCircle2, DollarSign, ArrowUpRight, ExternalLink, Shield, Lock, Wallet, ArrowRight, Eye, EyeOff, Save, Search, Clock, XCircle, X, Building2, Mail, Send, Upload, Database, FileCode, UserPlus, Globe, MapPin, Phone, Layers, Package, Trash2, Info, Activity, HardDrive, Server, Cpu, AlertTriangle, TrendingUp } from 'lucide-react';
+import { ShieldCheck, Calendar, Crown, Copy, Check, Store, Utensils, Pill, Printer, AlertCircle, Coins, Banknote, Car, Users, Plus, KeyRound, CreditCard, RefreshCw, Smartphone, CheckCircle2, DollarSign, ArrowUpRight, ExternalLink, Shield, Lock, Wallet, ArrowRight, Eye, EyeOff, Save, Search, Clock, XCircle, X, Building2, Mail, Send, Upload, Database, FileCode, UserPlus, Globe, MapPin, Phone, Layers, Package, Trash2, Info, Activity, HardDrive, Server, Cpu, AlertTriangle, TrendingUp, Megaphone } from 'lucide-react';
 import { BusinessType, User, UserRole, Permission, DaliPayConfig, DaliPayTransaction, SubscriptionPlan, PackageLimitsAndFeatures, PlatformSiteInfo } from '../types';
 import { DEFAULT_SETTINGS } from '../constants';
 import { getSubscriptionPlans } from '../services/dalipayService';
 import { VendorRevenueTransactionsTab } from '../components/VendorRevenueTransactionsTab';
 import { VendorVisitorAnalyticsTab } from '../components/VendorVisitorAnalyticsTab';
+import { VendorAnnouncementTab } from '../components/VendorAnnouncementTab';
 
 interface VendorSystemHealth {
   checkedAt: string;
@@ -126,7 +127,8 @@ const VendorPortal: React.FC = () => {
   const [keyType, setKeyType] = useState<'LIFETIME' | 'TRIAL'>('LIFETIME');
   const [isCopied, setIsCopied] = useState(false);
   const [updateFeedback, setUpdateFeedback] = useState('');
-  const [activeTab, setActiveTab] = useState<'DALIPAY' | 'OWNERS' | 'TRANSACTIONS' | 'VISITORS' | 'WEBSITE' | 'EMAILJS' | 'LICENSE' | 'ADMINS' | 'SYSTEM_HEALTH'>('DALIPAY');
+  const [activeTab, setActiveTab] = useState<'DALIPAY' | 'OWNERS' | 'TRANSACTIONS' | 'VISITORS' | 'ANNOUNCEMENTS' | 'WEBSITE' | 'EMAILJS' | 'LICENSE' | 'ADMINS' | 'SYSTEM_HEALTH'>('DALIPAY');
+  const [isAnnouncementActive, setIsAnnouncementActive] = useState<boolean>(Boolean(settings.platformAnnouncement?.enabled && settings.platformAnnouncement?.message?.trim()));
   const [systemHealth, setSystemHealth] = useState<VendorSystemHealth | null>(null);
   const [isLoadingSystemHealth, setIsLoadingSystemHealth] = useState(false);
   const [systemHealthError, setSystemHealthError] = useState('');
@@ -1373,6 +1375,27 @@ const VendorPortal: React.FC = () => {
           >
               <MapPin className="w-4 h-4" />
               <span>{settings.language === 'sw' ? 'Watembeleaji (Mabara & Mikoa TZ)' : 'Visitors (Continents & TZ Regions)'}</span>
+          </button>
+
+          <button
+              onClick={() => setActiveTab('ANNOUNCEMENTS')}
+              className={`px-5 py-3 rounded-2xl font-bold text-sm transition-all flex items-center gap-2 cursor-pointer ${
+                activeTab === 'ANNOUNCEMENTS'
+                  ? 'bg-[#007AFF] text-white shadow-md shadow-blue-500/25 ring-2 ring-[#007AFF]/20'
+                  : 'bg-white dark:bg-slate-900 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-slate-800 border border-gray-200 dark:border-slate-800'
+              }`}
+          >
+              <Megaphone className="w-4 h-4" />
+              <span>{settings.language === 'sw' ? 'Matangazo (Header Ticker)' : 'Announcements (Header Ticker)'}</span>
+              <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ml-1 ${
+                activeTab === 'ANNOUNCEMENTS'
+                  ? 'bg-white text-[#007AFF]'
+                  : isAnnouncementActive
+                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                    : 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300'
+              }`}>
+                {isAnnouncementActive ? 'ON' : 'OFF'}
+              </span>
           </button>
 
           <button
@@ -4582,6 +4605,13 @@ const VendorPortal: React.FC = () => {
 
       {activeTab === 'VISITORS' && (
           <VendorVisitorAnalyticsTab language={settings.language} />
+      )}
+
+      {activeTab === 'ANNOUNCEMENTS' && (
+          <VendorAnnouncementTab
+              language={settings.language}
+              onStatusChange={setIsAnnouncementActive}
+          />
       )}
 
       {activeTab === 'SYSTEM_HEALTH' && (() => {

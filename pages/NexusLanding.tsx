@@ -1083,6 +1083,13 @@ export const NexusLanding: React.FC<NexusLandingProps> = ({ onGoToPOS, onGoToReg
                   ) : (
                     <button
                       onClick={() => {
+                        if (!isUserLoggedIn) {
+                          try {
+                            sessionStorage.setItem('nexus_pending_package_plan', plan.id);
+                          } catch {}
+                          onGoToPOS();
+                          return;
+                        }
                         setSelectedModalPlan(plan.id);
                         setIsPaymentModalOpen(true);
                       }}

@@ -209,6 +209,22 @@ export interface AutomatedBackupConfig {
   lastSent?: string; // ISO String
 }
 
+export type AnnouncementTheme = 'INFO' | 'SUCCESS' | 'WARNING' | 'URGENT';
+export type AnnouncementIntervalUnit = 'SECONDS' | 'MINUTES' | 'HOURS';
+export type AnnouncementScrollSpeed = 'SLOW' | 'NORMAL' | 'FAST';
+
+export interface PlatformAnnouncement {
+  enabled: boolean;
+  title?: string;
+  message: string;
+  theme: AnnouncementTheme;
+  intervalValue: number; // 0 = continuous, >0 = repeat after this interval
+  intervalUnit: AnnouncementIntervalUnit;
+  displayDurationSeconds: number; // how long it scrolls during each cycle when intervalValue > 0
+  scrollSpeed: AnnouncementScrollSpeed;
+  updatedAt?: string;
+}
+
 export type BusinessType = 'RETAIL' | 'RESTAURANT' | 'PHARMACY' | 'STATIONERY' | 'MICROFINANCE' | 'CAR_WASH';
 
 export interface Branch {
@@ -265,6 +281,7 @@ export interface SystemSettings {
   subscription?: SubscriptionConfig;
   subscriptionPricing?: SubscriptionPricingConfig;
   platformSiteInfo?: PlatformSiteInfo;
+  platformAnnouncement?: PlatformAnnouncement;
   daliPayConfig?: DaliPayConfig;
   branches?: Branch[]; // NEW: Multi-branch business locations
   activeBranchId?: string; // Currently active branch ID

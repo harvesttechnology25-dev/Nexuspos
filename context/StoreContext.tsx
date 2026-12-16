@@ -1322,6 +1322,14 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         eventSource.onmessage = async (event) => {
           try {
             const message = JSON.parse(event.data);
+            if (message.type === "announcement_updated") {
+              window.dispatchEvent(
+                new CustomEvent("nexus-announcement-updated", {
+                  detail: message.announcement || null,
+                })
+              );
+              return;
+            }
             if (message.type === "store_updated") {
               const currentTenant = activeTenantIdRef.current || 'default';
               if (message.tenantId && message.tenantId !== currentTenant) {

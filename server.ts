@@ -1974,6 +1974,104 @@ async function startServer() {
     }
   });
 
+  // Helper to validate & sanitize global vendor marquee announcement
+  const sanitizePlatformAnnouncement = (raw: any) => {
+    const allowedThemes = new Set(["INFO", "SUCCESS", "WARNING", "URGENT"]);
+    const allowedUnits = new Set(["SECONDS", "MINUTES", "HOURS"]);
+    const allowedSpeeds = new Set(["SLOW", "NORMAL", "FAST"]);
+
+    const cleanPlainText = (val: unknown, maxLen: number): string => {
+      if (typeof val !== "string") return "";
+      return val
+        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+        .replace(/\r?\n+/g, " • ")
+        .replace(/\s{2,}/g, " ")
+        .trim()
+        .slice(0, maxLen);
+    };
+
+    const enabled = Boolean(raw?.enabled);
+    const title = cleanPlainText(raw?.title, 80);
+    const message = cleanPlainText(raw?.message, 1000);
+    const theme = allowedThemes.has(String(raw?.theme || "").toUpperCase())
+      ? (String(raw.theme).toUpperCase() as "INFO" | "SUCCESS" | "WARNING" | "URGENT")
+      : "INFO";
+    const intervalUnit = allowedUnits.has(String(raw?.intervalUnit || "").toUpperCase())
+      ? (String(raw.intervalUnit).toUpperCase() as "SECONDS" | "MINUTES" | "HOURS")
+      : "MINUTES";
+    const rawInterval = Number(raw?.intervalValue);
+    const intervalValue = Number.isFinite(rawInterval)
+      ? Math.max(0, Math.min(1440, Math.round(rawInterval)))
+      : 0;
+    const rawDisplaySecs = Number(raw?.displayDurationSeconds);
+    const displayDurationSeconds = Number.isFinite(rawDisplaySecs)
+      ? Math.max(10, Math.min(600, Math.round(rawDisplaySecs)))
+      : 30;
+    const scrollSpeed = allowedSpeeds.has(String(raw?.scrollSpeed || "").toUpperCase())
+      ? (String(raw.scrollSpeed).toUpperCase() as "SLOW" | "NORMAL" | "FAST")
+      : "NORMAL";
+
+    return {
+      enabled,
+      title,
+      message,
+      theme,
+      intervalValue,
+      intervalUnit,
+      displayDurationSeconds,
+      scrollSpeed,
+      updatedAt: new Date().toISOString(),
+    };
+  };
+
+  // Fetch global vendor announcement (consumed by business owners' header marquee & vendor portal)
+  app.get("/api/announcement", async (_req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const s = await getGlobalServerSettings();
+      res.json({
+        success: true,
+        announcement: s?.platformAnnouncement || null,
+      });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message || "Failed to load announcement" });
+    }
+  });
+
+  // Update global vendor announcement (Vendor ONLY)
+  app.post("/api/vendor/announcement", apiSensitiveLimiter, async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      if (!req.body || typeof req.body !== "object") {
+        return res.status(400).json({ error: "Invalid announcement payload" });
+      }
+      const announcement = sanitizePlatformAnnouncement(req.body);
+      if (announcement.enabled && !announcement.message) {
+        return res.status(400).json({
+          error: "Tafadhali andika ujumbe wa tangazo kabla ya kuliwasha (Announcement message is required when enabled).",
+        });
+      }
+
+      await saveGlobalServerSettings({
+        platformAnnouncement: announcement,
+      });
+
+      broadcastUpdate({
+        type: "announcement_updated",
+        announcement,
+      });
+
+      res.json({
+        success: true,
+        announcement,
+      });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message || "Failed to save announcement" });
+    }
+  });
+
   // Vendor System Health: Database Diagnostics, Storage Capacity & Server Resources (Vendor ONLY)
   app.get("/api/vendor/system-health", async (req, res) => {
     res.setHeader("Content-Type", "application/json");

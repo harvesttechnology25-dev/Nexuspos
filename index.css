@@ -140,6 +140,49 @@ body {
   animation: snowfall linear infinite;
 }
 
+/* Platform Vendor Announcement Header Marquee */
+@keyframes nexus-marquee-scroll {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-100%, 0, 0);
+  }
+}
+
+.nexus-marquee-container {
+  overflow: hidden;
+  position: relative;
+  width: 100%;
+}
+
+.nexus-marquee-track {
+  display: inline-flex;
+  align-items: center;
+  padding-left: 100%;
+  white-space: nowrap;
+  will-change: transform;
+  animation-name: nexus-marquee-scroll;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+.nexus-marquee-slow {
+  animation-duration: 34s;
+}
+
+.nexus-marquee-normal {
+  animation-duration: 22s;
+}
+
+.nexus-marquee-fast {
+  animation-duration: 13s;
+}
+
+.nexus-marquee-container:hover .nexus-marquee-track {
+  animation-play-state: paused;
+}
+
 @media print {
   @page {
     margin: 0;

@@ -5,12 +5,13 @@ import Login from './pages/Login';
 import Sidebar from './components/Sidebar';
 import POS from './pages/POS';
 import MainMenu from './pages/MainMenu';
-import { AttendanceRecord } from './types';
+import { AttendanceRecord, SubscriptionPlan } from './types';
 import LowStockPopup from './components/LowStockPopup';
 import LicenseGate from './components/LicenseGate';
 import ErrorBoundary from './components/ErrorBoundary';
 import { Menu } from 'lucide-react';
 import { Header } from './components/Header';
+import { HeaderAnnouncementMarquee } from './components/HeaderAnnouncementMarquee';
 import { lazyWithRetry, consumeRestoredPage } from './utils/lazyWithRetry';
 import { getEffectiveBusinessType, isModuleAllowedForBusinessType } from './utils/businessModules';
 
@@ -48,8 +49,9 @@ const AppContent: React.FC = () => {
   const { 
     user, logout, settings, showAlert, isLoading, attendanceRecords, addAttendanceRecord,
     isBranchModalOpen, closeBranchModal,
-    isSubscriptionModalOpen, closeSubscriptionModal
+    isSubscriptionModalOpen, openSubscriptionModal, closeSubscriptionModal
   } = useStore();
+  const [pendingSubscriptionPlan, setPendingSubscriptionPlan] = useState<SubscriptionPlan | undefined>(undefined);
   
   const getInitialPage = useCallback(() => {
       if (user?.role === 'VENDOR' || user?.username === 'vendor') return 'vendor';
@@ -257,7 +259,17 @@ const AppContent: React.FC = () => {
         setViewMode('APP');
       }
     }
-  }, [isLoading, user, getInitialPage]);
+    if (isFreshLoginOrSwitch && user.role !== 'VENDOR' && user.username !== 'vendor') {
+      try {
+        const pendingPlan = sessionStorage.getItem('nexus_pending_package_plan') as SubscriptionPlan | null;
+        if (pendingPlan) {
+          sessionStorage.removeItem('nexus_pending_package_plan');
+          setPendingSubscriptionPlan(pendingPlan);
+          openSubscriptionModal();
+        }
+      } catch {}
+    }
+  }, [isLoading, user, getInitialPage, openSubscriptionModal]);
 
   useEffect(() => {
     if (!user) return;
@@ -453,6 +465,14 @@ const AppContent: React.FC = () => {
               }}
             />
           </div>
+          {!isVendorAccount && (
+            <div className="shrink-0">
+              <HeaderAnnouncementMarquee
+                language={settings?.language || 'sw'}
+                isVendorAccount={isVendorAccount}
+              />
+            </div>
+          )}
           <div className="flex-1 p-1 sm:p-1.5 lg:p-2 min-h-0 overflow-hidden flex flex-col">
             <div 
               className="h-full w-full rounded-xl sm:rounded-2xl xl:rounded-3xl border-[2px] sm:border-[3px] border-transparent relative overflow-hidden shadow-sm transition-colors duration-300 flex flex-col min-h-0" 
@@ -559,7 +579,14 @@ const AppContent: React.FC = () => {
         <BranchModal isOpen={isBranchModalOpen} onClose={closeBranchModal} />
 
         {/* Global Subscription Payment Modal (Mounted at Root Level - 100% Above Everything) */}
-        <SubscriptionPaymentModal isOpen={isSubscriptionModalOpen} onClose={closeSubscriptionModal} />
+        <SubscriptionPaymentModal
+          isOpen={isSubscriptionModalOpen}
+          onClose={() => {
+            setPendingSubscriptionPlan(undefined);
+            closeSubscriptionModal();
+          }}
+          defaultPlan={pendingSubscriptionPlan}
+        />
       </div>
     </LicenseGate>
   );
