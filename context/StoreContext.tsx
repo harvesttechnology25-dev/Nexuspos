@@ -172,6 +172,18 @@ interface StoreContextType {
     requireTenantSelection?: boolean;
     tenantMatches?: Array<{ tenantId: string; businessType: BusinessType; businessName: string; ownerName: string; username: string }>;
   }>;
+  loginWithGoogleIdToken: (idToken: string, chosenTenantId?: string, chosenBusinessType?: BusinessType) => Promise<{
+    success: boolean;
+    error?: string;
+    code?: string;
+    email?: string;
+    name?: string;
+    requireChange?: boolean;
+    requireBusinessTypeSelection?: boolean;
+    allowedBusinessTypes?: BusinessType[];
+    requireTenantSelection?: boolean;
+    tenantMatches?: Array<{ tenantId: string; businessType: BusinessType; businessName: string; ownerName: string; username: string }>;
+  }>;
   logout: (force?: boolean) => void;
   changeInitialPassword: (password: string, chosenBusinessType?: BusinessType) => void | { success: boolean, requireBusinessTypeSelection?: boolean, allowedBusinessTypes?: BusinessType[] };
   
@@ -2032,6 +2044,134 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
       // Final local fallback (e.g. default demo credentials)
       return login(username, password, chosenBusinessType);
+  };
+
+  const loginWithGoogleIdToken = async (
+    idToken: string,
+    chosenTenantId?: string,
+    chosenBusinessType?: BusinessType
+  ) => {
+    try {
+      const res = await fetch('/api/auth/google-login', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        body: JSON.stringify({
+          idToken,
+          preferredBusinessType: chosenBusinessType || settings.businessType,
+          ...(chosenTenantId ? { chosenTenantId } : {}),
+          ...(chosenBusinessType ? { chosenBusinessType } : {}),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          success: false,
+          error: data.error || 'Imeshindwa kuingia na akaunti ya Google.',
+          code: data.code,
+          email: data.email,
+          name: data.name,
+        };
+      }
+      if (data.requireTenantSelection && Array.isArray(data.tenantMatches)) {
+        return {
+          success: false,
+          requireTenantSelection: true,
+          tenantMatches: data.tenantMatches,
+        };
+      }
+      if (data.success && data.user) {
+        const resolvedTenantId = data.tenantId || data.user.tenantId || 'default';
+        setSessionToken(data.token || null);
+        const u: User = { ...data.user, tenantId: resolvedTenantId };
+        const effectiveAllowed = u.allowedBusinessTypes;
+        const targetBType: BusinessType = (chosenBusinessType || data.businessType || effectiveAllowed?.[0] || settings.businessType || 'RETAIL') as BusinessType;
+
+        if (!chosenBusinessType && effectiveAllowed && effectiveAllowed.length > 1) {
+          activeTenantIdRef.current = resolvedTenantId;
+          setTempUser(u);
+          return {
+            success: true,
+            requireChange: false,
+            requireBusinessTypeSelection: true,
+            allowedBusinessTypes: effectiveAllowed,
+          };
+        }
+
+        const userBranchIds = Array.isArray(u.allowedBranchIds) && u.allowedBranchIds.length > 0
+          ? u.allowedBranchIds
+          : (u.branchId ? [u.branchId] : []);
+        const enforcedBranchId = userBranchIds.length > 0 && !userBranchIds.includes(settings.activeBranchId || '')
+          ? userBranchIds[0]
+          : undefined;
+
+        const savedTenantSettingsRaw = resolvedTenantId !== 'default'
+          ? localStorage.getItem(getTenantPrefix(resolvedTenantId) + 'settings')
+          : null;
+        let tenantSettingsObj: Partial<SystemSettings> = {};
+        if (savedTenantSettingsRaw) {
+          try { tenantSettingsObj = JSON.parse(savedTenantSettingsRaw); } catch {}
+        }
+        const savedTenantUsersRaw = resolvedTenantId !== 'default'
+          ? localStorage.getItem(getTenantPrefix(resolvedTenantId) + 'users')
+          : null;
+        let cachedTenantUsers: User[] | null = null;
+        if (savedTenantUsersRaw) {
+          try {
+            const parsed = JSON.parse(savedTenantUsersRaw);
+            if (Array.isArray(parsed) && parsed.length > 0) cachedTenantUsers = parsed;
+          } catch {}
+        }
+
+        const newSettings: SystemSettings = {
+          ...settings,
+          ...tenantSettingsObj,
+          tenantId: resolvedTenantId,
+          businessType: targetBType,
+          ...(u.businessName ? { storeName: u.businessName } : {}),
+          ...(u.userSubscription ? { subscription: u.userSubscription } : {}),
+          ...(u.userLicense ? { license: u.userLicense } : {}),
+          ...(enforcedBranchId ? { activeBranchId: enforcedBranchId } : {}),
+        };
+
+        const tenantChanged = resolvedTenantId !== (activeTenantIdRef.current || 'default');
+        isHydratingPartitionRef.current = true;
+        activeTenantIdRef.current = resolvedTenantId;
+        activeBusinessTypeRef.current = targetBType;
+        storeEtagRef.current = null;
+        setSettings(newSettings);
+        setUsers(prev => {
+          if (tenantChanged) {
+            if (cachedTenantUsers) {
+              return cachedTenantUsers.some(x => x.id === u.id)
+                ? cachedTenantUsers.map(x => x.id === u.id ? u : x)
+                : [...cachedTenantUsers, u];
+            }
+            return [u];
+          }
+          return prev.some(x => x.id === u.id) ? prev.map(x => x.id === u.id ? u : x) : [...prev, u];
+        });
+        setUser(u);
+        setTempUser(null);
+        localStorage.setItem(STORAGE_PREFIX + 'settings', JSON.stringify(newSettings));
+        sessionStorage.setItem(STORAGE_PREFIX + 'user_session', JSON.stringify(u));
+        localStorage.setItem(STORAGE_PREFIX + 'user_session', JSON.stringify(u));
+
+        setIsOnline(true);
+        setNeedsReauthToSync(false);
+
+        if (targetBType !== settings.businessType || tenantChanged) {
+          const bData = loadDataForType(targetBType, resolvedTenantId);
+          applyStoreData(bData, targetBType);
+        }
+        refreshSyncIndicators(resolvedTenantId, targetBType);
+        await pullPartitionFromServer(targetBType, resolvedTenantId);
+        return { success: true, requireChange: false };
+      }
+      return { success: false, error: data.error || 'Google login failed.' };
+    } catch (e: any) {
+      return { success: false, error: e?.message || 'Imeshindwa kuwasiliana na seva kwa Google Login.' };
+    }
   };
 
   const logout = (_force: boolean = false) => {
@@ -4041,7 +4181,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       payrollRecords: branchPayrollRecords,
       attendanceRecords: branchAttendanceRecords,
       stockAdjustments: branchStockAdjustments,
-      login, loginAcrossPartitions, logout, changeInitialPassword,
+      login, loginAcrossPartitions, loginWithGoogleIdToken, logout, changeInitialPassword,
       addUser, updateUser, deleteUser, resetPassword,
       addProduct, addProductsBulk, updateProduct, deleteProduct, addStockAdjustment,
       addCategory, addUnit,
@@ -4330,6 +4470,7 @@ export const useStore = () => {
       users: MOCK_USERS,
       login: () => ({ success: false }),
       loginAcrossPartitions: async () => ({ success: false }),
+      loginWithGoogleIdToken: async () => ({ success: false }),
       logout: () => {},
       updateUser: () => {},
       deleteUser: () => {},

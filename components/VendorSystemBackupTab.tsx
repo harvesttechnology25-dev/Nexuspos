@@ -35,7 +35,9 @@ import { authFetch } from '../services/authSession';
 import {
   initGoogleDriveAuth,
   googleDriveSignIn,
+  googleDriveSignInRedirect,
   googleDriveSignOut,
+  formatGoogleDriveAuthError,
   listDriveBackupFiles,
   listDriveProductImagesInfo,
   syncProductImagesToDrive,
@@ -43,6 +45,7 @@ import {
   downloadDriveBackupContent,
   deleteDriveBackupFile,
   DriveAuthExpiredError,
+  DriveInsufficientScopeError,
   DriveBackupFile,
 } from '../services/googleDriveBackupService';
 
@@ -272,7 +275,15 @@ export const VendorSystemBackupTab: React.FC<VendorSystemBackupTabProps> = ({
         setDriveFiles(result.files);
         if (imgInfo) setDriveImagesInfo(imgInfo);
       } catch (err: any) {
-        if (err instanceof DriveAuthExpiredError) {
+        if (err instanceof DriveInsufficientScopeError) {
+          setDriveToken(null);
+          setNeedsAuth(true);
+          setDriveAuthNotice(
+            isSw
+              ? 'Ruhusa ya Google Drive haikukubaliwa wakati wa kuingia. Bonyeza "Sign in with Google" tena, kisha hakikisha UMETIKI (✓) kiboksi cha Google Drive kwenye dirisha la ruhusa kabla ya kubonyeza Continue.'
+              : 'Google Drive permission was not granted during sign-in. Click "Sign in with Google" again and make sure to CHECK (✓) the Google Drive permission box before clicking Continue.'
+          );
+        } else if (err instanceof DriveAuthExpiredError) {
           setDriveToken(null);
           setNeedsAuth(true);
           setDriveAuthNotice(
@@ -364,12 +375,22 @@ export const VendorSystemBackupTab: React.FC<VendorSystemBackupTabProps> = ({
       });
     } catch (err: any) {
       console.error('Google Drive sign-in error:', err);
-      setDriveAuthNotice(
-        isSw
-          ? 'Kuingia na Google kumesitishwa au pop-up imezuiwa. Tafadhali ruhusu pop-ups na ujaribu tena.'
-          : 'Sign-in was cancelled or blocked. Please allow pop-ups and try again.'
-      );
+      setDriveAuthNotice(formatGoogleDriveAuthError(err, isSw));
     } finally {
+      setIsSigningInDrive(false);
+    }
+  };
+
+  const handleGoogleDriveSignInRedirect = async () => {
+    setIsSigningInDrive(true);
+    setDriveAuthNotice(null);
+    setDriveError(null);
+    try {
+      const hintEmail = config.googleDriveEmail.trim() || config.email.trim() || undefined;
+      await googleDriveSignInRedirect(hintEmail);
+    } catch (err: any) {
+      console.error('Google Drive redirect sign-in error:', err);
+      setDriveAuthNotice(formatGoogleDriveAuthError(err, isSw));
       setIsSigningInDrive(false);
     }
   };
@@ -478,7 +499,15 @@ export const VendorSystemBackupTab: React.FC<VendorSystemBackupTabProps> = ({
             : `Uploaded full database backup to Google Drive (${jsonFile.name})!${imgMsgEn}`,
       });
     } catch (err: any) {
-      if (err instanceof DriveAuthExpiredError) {
+      if (err instanceof DriveInsufficientScopeError) {
+        setDriveToken(null);
+        setNeedsAuth(true);
+        setDriveAuthNotice(
+          isSw
+            ? 'Ruhusa ya Google Drive haikukubaliwa. Ingia tena na Google kisha tiki (✓) kiboksi cha Google Drive kabla ya kubonyeza Continue.'
+            : 'Google Drive permission was not granted. Sign in again and check (✓) the Google Drive permission box before clicking Continue.'
+        );
+      } else if (err instanceof DriveAuthExpiredError) {
         setDriveToken(null);
         setNeedsAuth(true);
         setDriveAuthNotice(
@@ -528,7 +557,15 @@ export const VendorSystemBackupTab: React.FC<VendorSystemBackupTabProps> = ({
             : `Product image backup complete! ${result.uploadedCount} new image(s) uploaded and ${result.skippedCount} already in "${config.googleDriveFolderName || 'NexusPOS Backups'} / Product Images".`,
       });
     } catch (err: any) {
-      if (err instanceof DriveAuthExpiredError) {
+      if (err instanceof DriveInsufficientScopeError) {
+        setDriveToken(null);
+        setNeedsAuth(true);
+        setDriveAuthNotice(
+          isSw
+            ? 'Ruhusa ya Google Drive haikukubaliwa. Ingia tena na Google kisha tiki (✓) kiboksi cha Google Drive kabla ya kubonyeza Continue.'
+            : 'Google Drive permission was not granted. Sign in again and check (✓) the Google Drive permission box before clicking Continue.'
+        );
+      } else if (err instanceof DriveAuthExpiredError) {
         setDriveToken(null);
         setNeedsAuth(true);
         setDriveAuthNotice(
@@ -1225,6 +1262,23 @@ export const VendorSystemBackupTab: React.FC<VendorSystemBackupTabProps> = ({
                   )}
                   <span>Sign in with Google</span>
                 </button>
+
+                {typeof window !== 'undefined' && window.self === window.top && (
+                  <button
+                    type="button"
+                    onClick={handleGoogleDriveSignInRedirect}
+                    disabled={isSigningInDrive}
+                    className="text-xs font-bold text-[#007AFF] hover:underline disabled:opacity-60 cursor-pointer"
+                  >
+                    {isSw ? 'Pop-up imezuiwa? Ingia Bila Pop-up (Redirect)' : 'Pop-up blocked? Sign in without Pop-up (Redirect)'}
+                  </button>
+                )}
+
+                <p className="text-[11px] text-gray-500 dark:text-gray-400 max-w-md">
+                  {isSw
+                    ? 'Kumbuka: Kwenye dirisha la ruhusa la Google, hakikisha umetiki (✓) kiboksi cha Google Drive kabla ya kubonyeza Continue.'
+                    : 'Tip: On Google’s permission screen, make sure to check (✓) the Google Drive access box before clicking Continue.'}
+                </p>
 
                 {config.googleDriveLastSyncAt && (
                   <p className="text-[11px] text-gray-500 dark:text-gray-400">

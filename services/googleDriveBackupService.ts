@@ -2,6 +2,8 @@ import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getAuth,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   User as FirebaseUser,
@@ -17,6 +19,7 @@ const auth = getAuth(app);
 let cachedAccessToken: string | null = null;
 let cachedFirebaseUser: FirebaseUser | null = null;
 let isSigningIn = false;
+let redirectCheckPromise: Promise<void> | null = null;
 
 type AuthListener = (user: FirebaseUser | null, token: string | null) => void;
 const listeners = new Set<AuthListener>();
@@ -40,6 +43,17 @@ export class DriveAuthExpiredError extends Error {
   }
 }
 
+export class DriveInsufficientScopeError extends Error {
+  status: number;
+  constructor(
+    message = 'Google Drive permission was not granted. Please sign in again and check the Google Drive permission box.'
+  ) {
+    super(message);
+    this.name = 'DriveInsufficientScopeError';
+    this.status = 403;
+  }
+}
+
 export interface DriveBackupFile {
   id: string;
   name: string;
@@ -48,6 +62,41 @@ export interface DriveBackupFile {
   createdTime: string;
   modifiedTime: string;
   webViewLink?: string;
+}
+
+function buildGoogleProvider(loginHintEmail?: string): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  for (const scope of SCOPES) {
+    provider.addScope(scope);
+  }
+  const customParams: Record<string, string> = {
+    prompt: 'consent select_account',
+    include_granted_scopes: 'true',
+  };
+  if (loginHintEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(loginHintEmail.trim())) {
+    customParams.login_hint = loginHintEmail.trim();
+  }
+  provider.setCustomParameters(customParams);
+  return provider;
+}
+
+function ensureRedirectResultChecked(): Promise<void> {
+  if (!redirectCheckPromise) {
+    redirectCheckPromise = getRedirectResult(auth)
+      .then((result) => {
+        if (!result) return;
+        const credential = GoogleAuthProvider.credentialFromResult(result);
+        if (credential?.accessToken) {
+          cachedFirebaseUser = result.user;
+          cachedAccessToken = credential.accessToken;
+          notifyListeners();
+        }
+      })
+      .catch(() => {
+        // Ignore redirect check errors when not returning from redirect
+      });
+  }
+  return redirectCheckPromise;
 }
 
 export const initGoogleDriveAuth = (
@@ -63,14 +112,22 @@ export const initGoogleDriveAuth = (
   };
   listeners.add(internalListener);
 
+  void ensureRedirectResultChecked();
+
   const unsubscribeFirebase = onAuthStateChanged(auth, (user: FirebaseUser | null) => {
     if (user) {
       cachedFirebaseUser = user;
       if (cachedAccessToken) {
         onAuthSuccess?.(user, cachedAccessToken);
       } else if (!isSigningIn) {
-        cachedAccessToken = null;
-        onAuthFailure?.();
+        void ensureRedirectResultChecked().then(() => {
+          if (cachedFirebaseUser && cachedAccessToken) {
+            onAuthSuccess?.(cachedFirebaseUser, cachedAccessToken);
+          } else {
+            cachedAccessToken = null;
+            onAuthFailure?.();
+          }
+        });
       }
     } else {
       cachedFirebaseUser = null;
@@ -88,17 +145,7 @@ export const initGoogleDriveAuth = (
 export const googleDriveSignIn = async (
   loginHintEmail?: string
 ): Promise<{ user: FirebaseUser; accessToken: string }> => {
-  const provider = new GoogleAuthProvider();
-  for (const scope of SCOPES) {
-    provider.addScope(scope);
-  }
-  const customParams: Record<string, string> = {
-    prompt: 'select_account',
-  };
-  if (loginHintEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(loginHintEmail.trim())) {
-    customParams.login_hint = loginHintEmail.trim();
-  }
-  provider.setCustomParameters(customParams);
+  const provider = buildGoogleProvider(loginHintEmail);
 
   try {
     isSigningIn = true;
@@ -114,6 +161,52 @@ export const googleDriveSignIn = async (
   } finally {
     isSigningIn = false;
   }
+};
+
+export const googleDriveSignInRedirect = async (loginHintEmail?: string): Promise<void> => {
+  const provider = buildGoogleProvider(loginHintEmail);
+  await signInWithRedirect(auth, provider);
+};
+
+export const formatGoogleDriveAuthError = (err: any, isSw: boolean): string => {
+  const code = String(err?.code || '');
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+  const projectId = String(firebaseConfig.projectId || '');
+
+  if (code === 'auth/unauthorized-domain') {
+    return isSw
+      ? `Domain "${host}" bado haijaruhusiwa kwenye Firebase Authentication (auth/unauthorized-domain). Fungua Firebase Console → Project "${projectId}" → Authentication → Settings → Authorized domains → Add domain kisha weka "${host}".`
+      : `Domain "${host}" is not authorized in Firebase Authentication (auth/unauthorized-domain). Open Firebase Console → Project "${projectId}" → Authentication → Settings → Authorized domains → Add domain "${host}".`;
+  }
+
+  if (code === 'auth/popup-blocked') {
+    return isSw
+      ? 'Kivinjari kimezuia pop-up ya Google (auth/popup-blocked). Ruhusu pop-ups kwenye browser hii au tumia kitufe cha "Ingia Bila Pop-up (Redirect)" hapa chini.'
+      : 'Your browser blocked the Google sign-in pop-up (auth/popup-blocked). Allow pop-ups for this site or use the "Sign in without Pop-up (Redirect)" option below.';
+  }
+
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return isSw
+      ? 'Dirisha la kuingia na Google lilifungwa kabla ya kukamilika. Jaribu tena au tumia "Ingia Bila Pop-up (Redirect)".'
+      : 'The Google sign-in window was closed before finishing. Please try again or use "Sign in without Pop-up (Redirect)".';
+  }
+
+  if (code === 'auth/operation-not-allowed') {
+    return isSw
+      ? `Google Sign-In haijawashwa kwenye Firebase Console (Project "${projectId}" → Authentication → Sign-in method → Google).`
+      : `Google Sign-In is not enabled in Firebase Console (Project "${projectId}" → Authentication → Sign-in method → Google).`;
+  }
+
+  if (code === 'auth/network-request-failed') {
+    return isSw
+      ? 'Tatizo la mtandao wakati wa kuwasiliana na Google. Kagua intaneti yako kisha ujaribu tena.'
+      : 'Network error while contacting Google. Please check your internet connection and try again.';
+  }
+
+  const rawDetail = code || String(err?.message || '').slice(0, 140);
+  return isSw
+    ? `Imeshindwa kuingia na Google (${rawDetail || 'unknown error'}). Hakikisha domain "${host}" imeongezwa Firebase Authorized domains na pop-ups zimeruhusiwa.`
+    : `Google sign-in failed (${rawDetail || 'unknown error'}). Make sure "${host}" is added to Firebase Authorized domains and pop-ups are allowed.`;
 };
 
 export const getGoogleDriveAccessToken = (): string | null => cachedAccessToken;
@@ -153,6 +246,17 @@ async function driveFetch(url: string, accessToken: string, init?: RequestInit):
   if (res.status === 401) {
     clearGoogleDriveToken();
     throw new DriveAuthExpiredError();
+  }
+  if (res.status === 403) {
+    const bodyText = await res.clone().text().catch(() => '');
+    if (
+      bodyText.includes('ACCESS_TOKEN_SCOPE_INSUFFICIENT') ||
+      bodyText.includes('insufficientPermissions') ||
+      bodyText.includes('insufficient authentication scopes')
+    ) {
+      clearGoogleDriveToken();
+      throw new DriveInsufficientScopeError();
+    }
   }
   return res;
 }
@@ -584,7 +688,7 @@ export async function syncProductImagesToDrive(params: {
       existingNames.add(img.fileName);
       uploadedCount += 1;
     } catch (err) {
-      if (err instanceof DriveAuthExpiredError) {
+      if (err instanceof DriveAuthExpiredError || err instanceof DriveInsufficientScopeError) {
         throw err;
       }
       failedCount += 1;
@@ -674,7 +778,7 @@ export async function executeFullSystemDriveUpload(params: {
         onProgress: onImageProgress,
       });
     } catch (err) {
-      if (err instanceof DriveAuthExpiredError) {
+      if (err instanceof DriveAuthExpiredError || err instanceof DriveInsufficientScopeError) {
         throw err;
       }
       console.warn('[GoogleDriveBackup] Product image subfolder sync skipped:', err);

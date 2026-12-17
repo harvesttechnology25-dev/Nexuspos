@@ -144,6 +144,8 @@ async function startServer() {
     res.setHeader("X-Content-Type-Options", "nosniff");
     // Referrer Policy
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    // Allow Google Sign-In popups to complete OAuth flow cleanly
+    res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
     // XSS Protection for legacy browsers
     res.setHeader("X-XSS-Protection", "1; mode=block");
 
@@ -8540,6 +8542,341 @@ async function startServer() {
       });
     } catch (e: any) {
       res.status(500).json({ success: false, error: e.message || "Login failed" });
+    }
+  });
+
+  // ===========================================================================
+  // Cryptographic Firebase Google ID Token Verification (RS256 via Google X.509)
+  // ===========================================================================
+  let cachedFirebaseProjectId: string | null = null;
+  function getFirebaseProjectId(): string {
+    if (cachedFirebaseProjectId) return cachedFirebaseProjectId;
+    const fromEnv = String(process.env.FIREBASE_PROJECT_ID || "").trim();
+    if (fromEnv) {
+      cachedFirebaseProjectId = fromEnv;
+      return fromEnv;
+    }
+    try {
+      const cfgPath = path.join(process.cwd(), "firebase-applet-config.json");
+      if (fs.existsSync(cfgPath)) {
+        const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+        if (typeof parsed?.projectId === "string" && parsed.projectId.trim()) {
+          const pid = parsed.projectId.trim();
+          cachedFirebaseProjectId = pid;
+          return pid;
+        }
+      }
+    } catch {
+      // Fallback empty
+    }
+    return "";
+  }
+
+  let firebaseCertsCache: { certs: Record<string, string>; expiresAt: number } = {
+    certs: {},
+    expiresAt: 0,
+  };
+
+  async function getFirebasePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
+    const now = Date.now();
+    if (!forceRefresh && firebaseCertsCache.expiresAt > now && Object.keys(firebaseCertsCache.certs).length > 0) {
+      return firebaseCertsCache.certs;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const res = await fetch(
+        "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com",
+        { signal: controller.signal }
+      );
+      if (!res.ok) {
+        throw new Error(`Failed to fetch Google public keys (${res.status})`);
+      }
+      const certs = (await res.json()) as Record<string, string>;
+      const cacheControl = res.headers.get("cache-control") || "";
+      const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+      const maxAgeSec = maxAgeMatch ? Math.min(21600, Math.max(60, Number(maxAgeMatch[1]))) : 3600;
+      firebaseCertsCache = {
+        certs: certs && typeof certs === "object" ? certs : {},
+        expiresAt: Date.now() + maxAgeSec * 1000,
+      };
+      return firebaseCertsCache.certs;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function verifyFirebaseGoogleIdToken(idToken: string): Promise<{
+    uid: string;
+    email: string;
+    name: string;
+    picture?: string;
+  }> {
+    const raw = String(idToken || "").trim();
+    if (!raw || raw.length > 8192) {
+      throw new Error("Invalid Google authentication token.");
+    }
+    const parts = raw.split(".");
+    if (parts.length !== 3) {
+      throw new Error("Malformed Google authentication token.");
+    }
+    const [headerB64, payloadB64, sigB64] = parts;
+
+    let header: any;
+    let payload: any;
+    try {
+      header = JSON.parse(Buffer.from(headerB64, "base64url").toString("utf8"));
+      payload = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+    } catch {
+      throw new Error("Unable to decode Google authentication token.");
+    }
+
+    if (header?.alg !== "RS256" || typeof header?.kid !== "string" || !header.kid.trim()) {
+      throw new Error("Unsupported Google token signature algorithm.");
+    }
+
+    const projectId = getFirebaseProjectId();
+    if (!projectId) {
+      throw new Error("Firebase project ID is not configured on the server.");
+    }
+
+    let certs = await getFirebasePublicCerts(false);
+    let certPem = certs[header.kid];
+    if (!certPem) {
+      certs = await getFirebasePublicCerts(true);
+      certPem = certs[header.kid];
+    }
+    if (!certPem || typeof certPem !== "string") {
+      throw new Error("Google signing certificate not found.");
+    }
+
+    const verifier = crypto.createVerify("RSA-SHA256");
+    verifier.update(`${headerB64}.${payloadB64}`);
+    verifier.end();
+    const signatureBuf = Buffer.from(sigB64, "base64url");
+    const validSig = verifier.verify(certPem, signatureBuf);
+    if (!validSig) {
+      throw new Error("Google token signature verification failed.");
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const expectedIssuer = `https://securetoken.google.com/${projectId}`;
+    if (payload?.aud !== projectId || payload?.iss !== expectedIssuer) {
+      throw new Error("Google token project audience mismatch.");
+    }
+    if (typeof payload?.sub !== "string" || !payload.sub.trim() || payload.sub.length > 128) {
+      throw new Error("Invalid Google token subject.");
+    }
+    if (typeof payload?.exp !== "number" || payload.exp <= nowSec) {
+      throw new Error("Google sign-in token expired. Please try again.");
+    }
+    if (typeof payload?.iat !== "number" || payload.iat > nowSec + 300) {
+      throw new Error("Google token issued-at time is invalid.");
+    }
+    if (typeof payload?.auth_time === "number" && payload.auth_time > nowSec + 300) {
+      throw new Error("Google token auth time is invalid.");
+    }
+    if (payload?.firebase?.sign_in_provider !== "google.com") {
+      throw new Error("Only Google sign-in provider tokens are accepted.");
+    }
+
+    const verifiedEmail = String(payload?.email || "").toLowerCase().trim();
+    if (!verifiedEmail || payload?.email_verified !== true || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(verifiedEmail)) {
+      throw new Error("Google account email must be verified.");
+    }
+
+    return {
+      uid: payload.sub.trim(),
+      email: verifiedEmail,
+      name: String(payload?.name || verifiedEmail.split("@")[0] || "Business Owner").trim(),
+      picture: typeof payload?.picture === "string" ? payload.picture : undefined,
+    };
+  }
+
+  // Business Owner Google Sign-In Endpoint (verifies Google/Firebase ID token cryptographically, matches registered business owner email)
+  app.post("/api/auth/google-login", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    try {
+      const { idToken, preferredBusinessType, chosenTenantId, chosenBusinessType } = req.body || {};
+      if (typeof idToken !== "string" || !idToken.trim()) {
+        return res.status(400).json({ success: false, error: "Google ID token is required." });
+      }
+
+      let verified: { uid: string; email: string; name: string; picture?: string };
+      try {
+        verified = await verifyFirebaseGoogleIdToken(idToken);
+      } catch (verifyErr: any) {
+        return res.status(401).json({
+          success: false,
+          code: "INVALID_GOOGLE_TOKEN",
+          error: verifyErr?.message || "Uthibitisho wa akaunti ya Google umeshindikana. Jaribu tena.",
+        });
+      }
+
+      const preferredBType = preferredBusinessType ? validateBusinessType(preferredBusinessType, "RETAIL") : null;
+      const requestedBType = chosenBusinessType ? validateBusinessType(chosenBusinessType, "RETAIL") : null;
+      const requestedTenant = chosenTenantId ? validateTenantId(chosenTenantId, "") : null;
+
+      const allPartitions = await listAllTenantPartitions();
+      allPartitions.sort((a, b) => {
+        if (requestedTenant) {
+          const aMatch = a.tenantId === requestedTenant ? 0 : 1;
+          const bMatch = b.tenantId === requestedTenant ? 0 : 1;
+          if (aMatch !== bMatch) return aMatch - bMatch;
+        }
+        const priorityBType = requestedBType || preferredBType;
+        if (priorityBType) {
+          const aBMatch = a.businessType === priorityBType ? 0 : 1;
+          const bBMatch = b.businessType === priorityBType ? 0 : 1;
+          if (aBMatch !== bBMatch) return aBMatch - bBMatch;
+        }
+        const aDefault = a.tenantId === DEFAULT_TENANT_ID ? 1 : 0;
+        const bDefault = b.tenantId === DEFAULT_TENANT_ID ? 1 : 0;
+        return aDefault - bDefault;
+      });
+
+      interface GoogleLoginCandidate {
+        tenantId: string;
+        businessType: string;
+        businessName: string;
+        ownerName: string;
+        username: string;
+        safeUser: any;
+      }
+
+      const matches: GoogleLoginCandidate[] = [];
+      const seenTenants = new Set<string>();
+
+      for (const part of allPartitions) {
+        if (requestedTenant && part.tenantId !== requestedTenant) continue;
+        try {
+          const store = await loadCachedPartitionStore(part.businessType, part.tenantId);
+          if (!store || typeof store !== "object") continue;
+          const usersList: any[] = Array.isArray(store.users) ? store.users : [];
+          const storeSettings = store.settings && typeof store.settings === "object" ? store.settings : {};
+          const storeEmail = String(storeSettings.storeEmail || "").toLowerCase().trim();
+
+          for (const u of usersList) {
+            if (!u || typeof u !== "object") continue;
+            const uname = String(u.username || "").toLowerCase().trim();
+            const role = String(u.role || "").toUpperCase();
+            // Strictly Business Owner (ADMIN) accounts only; never allow VENDOR or unconfigured default Master Admin
+            if (role !== "ADMIN" || uname === "vendor" || u.active === false) continue;
+
+            const isUnconfiguredTemplate =
+              String(u.id) === "1" &&
+              uname === "admin" &&
+              !u.businessName &&
+              !u.userSubscription &&
+              part.tenantId === DEFAULT_TENANT_ID;
+            if (isUnconfiguredTemplate) continue;
+
+            const directEmail = String(u.email || "").toLowerCase().trim();
+            const subEmail = String(u.userSubscription?.customerEmail || "").toLowerCase().trim();
+            const emailMatches =
+              directEmail === verified.email ||
+              subEmail === verified.email ||
+              (!directEmail && !subEmail && storeEmail === verified.email);
+
+            if (!emailMatches) continue;
+
+            const resolvedTenantId = part.tenantId;
+            if (seenTenants.has(resolvedTenantId)) continue;
+            seenTenants.add(resolvedTenantId);
+
+            const effectiveAllowed =
+              Array.isArray(u.allowedBusinessTypes) && u.allowedBusinessTypes.length > 0
+                ? u.allowedBusinessTypes
+                : [part.businessType];
+            const effectiveBType =
+              effectiveAllowed.length === 1
+                ? validateBusinessType(effectiveAllowed[0], part.businessType as any)
+                : requestedBType && effectiveAllowed.includes(requestedBType)
+                  ? requestedBType
+                  : preferredBType && effectiveAllowed.includes(preferredBType)
+                    ? preferredBType
+                    : part.businessType;
+
+            const { password: _omittedPwd, ...userWithoutPwd } = u;
+            const safeUser = {
+              ...userWithoutPwd,
+              tenantId: resolvedTenantId,
+              allowedBusinessTypes: effectiveAllowed,
+            };
+            const bizName = String(
+              u.businessName ||
+                u.userSubscription?.businessName ||
+                storeSettings.storeName ||
+                `Biashara (${effectiveBType})`
+            );
+
+            matches.push({
+              tenantId: resolvedTenantId,
+              businessType: effectiveBType,
+              businessName: bizName,
+              ownerName: String(u.name || u.username || "Owner"),
+              username: String(u.username || ""),
+              safeUser,
+            });
+          }
+        } catch {
+          // Ignore unreadable partitions
+        }
+      }
+
+      if (matches.length === 0) {
+        return res.status(404).json({
+          success: false,
+          code: "NO_BUSINESS_FOR_GOOGLE_EMAIL",
+          email: verified.email,
+          name: verified.name,
+          error: `Hakuna akaunti ya mmiliki wa biashara iliyosajiliwa na email "${verified.email}". Hakikisha umetumia Gmail uliyojisajilia au sajili biashara mpya kwanza.`,
+        });
+      }
+
+      // Deduplicate leaked "default" ghost copies when a real ten_* business exists
+      let effectiveMatches = matches;
+      const realTenantMatches = matches.filter((m) => m.tenantId !== DEFAULT_TENANT_ID);
+      if (realTenantMatches.length > 0 && matches.some((m) => m.tenantId === DEFAULT_TENANT_ID)) {
+        effectiveMatches = matches.filter((m) => {
+          if (m.tenantId !== DEFAULT_TENANT_ID) return true;
+          const isGhostOfRealTenant = realTenantMatches.some((rt) => {
+            const sameUserId = Boolean(m.safeUser?.id && rt.safeUser?.id && String(m.safeUser.id) === String(rt.safeUser.id));
+            const sameBizAndOwner =
+              m.businessName.trim().toLowerCase() === rt.businessName.trim().toLowerCase() &&
+              m.ownerName.trim().toLowerCase() === rt.ownerName.trim().toLowerCase();
+            return sameUserId || sameBizAndOwner;
+          });
+          return !isGhostOfRealTenant;
+        });
+      }
+
+      if (effectiveMatches.length > 1 && !requestedTenant) {
+        return res.json({
+          success: false,
+          requireTenantSelection: true,
+          tenantMatches: effectiveMatches.map((m) => ({
+            tenantId: m.tenantId,
+            businessType: m.businessType,
+            businessName: m.businessName,
+            ownerName: m.ownerName,
+            username: m.username,
+          })),
+        });
+      }
+
+      const chosen = effectiveMatches[0];
+      const token = issueSessionToken(chosen.safeUser, chosen.tenantId);
+      setSessionCookie(req, res, token);
+      return res.json({
+        success: true,
+        user: chosen.safeUser,
+        businessType: chosen.businessType,
+        tenantId: chosen.tenantId,
+        token,
+      });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "Google login failed." });
     }
   });
 
