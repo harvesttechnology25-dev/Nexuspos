@@ -3,7 +3,7 @@ import React, { createContext, useContext, useState, useEffect, ReactNode, useMe
 import { User, Product, Sale, Category, Customer, Expense, LogEntry, Return, 
   SystemSettings, UnitOption, UserRole, Permission, LicenseType, Supplier, PurchaseOrder, POStatus, ReturnPurchaseOrder, ReportInterval, BusinessType,
   Employee, PayrollRecord, AttendanceRecord, StockAdjustment, StockAdjustmentType, CustomerComplaint,
-  SubscriptionPlan, SubscriptionConfig, DaliPayConfig, BusinessRegistrationPayload, Branch
+  SubscriptionPlan, SubscriptionConfig, DaliPayConfig, BusinessRegistrationPayload, Branch, BranchTransfer, BranchTransferItem
 } from '../types';
 import { 
   DEFAULT_SETTINGS, MOCK_USERS, INITIAL_CATEGORIES, INITIAL_UNITS, 
@@ -278,6 +278,17 @@ interface StoreContextType {
   isBranchModalOpen: boolean;
   openBranchModal: () => void;
   closeBranchModal: () => void;
+  // Cross-branch overview & stock transfers
+  allProducts: Product[];
+  allSales: Sale[];
+  allCategories: Category[];
+  branchTransfers: BranchTransfer[];
+  transferItemsBetweenBranches: (payload: {
+    fromBranchId: string;
+    toBranchId: string;
+    items: { productId: string; quantity: number }[];
+    notes?: string;
+  }) => Promise<{ success: boolean; message: string; transfer?: BranchTransfer }>;
 }
 
 const StoreContext = createContext<StoreContextType | undefined>(undefined);
@@ -314,6 +325,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       const localAttendance = localStorage.getItem(getBKey('attendance', bType, tenantId));
       const localComplaints = localStorage.getItem(getBKey('customer_complaints', bType, tenantId));
       const localLogs = localStorage.getItem(getBKey('logs', bType, tenantId));
+      const localBranchTransfers = localStorage.getItem(getBKey('branch_transfers', bType, tenantId));
 
       const defaultProducts = isDefaultTenant ? (BUSINESS_TYPE_DEMO_PRODUCTS[bEnum] || (bType === 'RETAIL' ? INITIAL_PRODUCTS : [])) : [];
       const defaultCategories = isDefaultTenant ? (BUSINESS_TYPE_DEMO_CATEGORIES[bEnum] || (bType === 'RETAIL' ? INITIAL_CATEGORIES : [])) : [];
@@ -331,6 +343,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           purchaseOrders: localPurchaseOrders !== null ? JSON.parse(localPurchaseOrders) : (isDefaultTenant && bType === 'RETAIL' ? INITIAL_PURCHASE_ORDERS : []),
           returnPurchaseOrders: localReturnPurchaseOrders !== null ? JSON.parse(localReturnPurchaseOrders) : (isDefaultTenant && bType === 'RETAIL' ? INITIAL_RETURN_PURCHASE_ORDERS : []),
           stockAdjustments: localStockAdjustments !== null ? JSON.parse(localStockAdjustments) : [],
+          branchTransfers: localBranchTransfers !== null ? JSON.parse(localBranchTransfers) : [],
           employees: localEmployees !== null ? JSON.parse(localEmployees) : [],
           payrollRecords: localPayroll !== null ? JSON.parse(localPayroll) : [],
           attendanceRecords: localAttendance !== null ? JSON.parse(localAttendance) : [],
@@ -435,7 +448,8 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         payrollRecords: bData.payrollRecords,
         attendanceRecords: bData.attendanceRecords,
         customerComplaints: bData.customerComplaints || [],
-        stockAdjustments: bData.stockAdjustments
+        stockAdjustments: bData.stockAdjustments,
+        branchTransfers: bData.branchTransfers || []
       };
     } catch (e) {
       return {
@@ -458,7 +472,8 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         payrollRecords: [],
         attendanceRecords: [],
         customerComplaints: [],
-        stockAdjustments: []
+        stockAdjustments: [],
+        branchTransfers: []
       };
     }
   };
@@ -513,6 +528,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>(initialData.attendanceRecords);
   const [customerComplaints, setCustomerComplaints] = useState<CustomerComplaint[]>(initialData.customerComplaints || []);
   const [stockAdjustments, setStockAdjustments] = useState<StockAdjustment[]>(initialData.stockAdjustments);
+  const [branchTransfers, setBranchTransfers] = useState<BranchTransfer[]>(initialData.branchTransfers || []);
   const [exchangeCredit, setExchangeCredit] = useState(0);
 
   // Multi-branch state
@@ -568,6 +584,32 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     return accessibleBranches.find(b => b.id === activeBranchId) || accessibleBranches[0] || branches[0];
   }, [accessibleBranches, branches, activeBranchId]);
 
+  const mainBranchId: string = useMemo(() => {
+    return (branches.find(b => b.isMain) || branches[0])?.id || 'branch_main';
+  }, [branches]);
+
+  const belongsToBranch = (itemBranchId: string | undefined | null, targetBranchId: string): boolean => {
+    if (itemBranchId) return itemBranchId === targetBranchId;
+    return targetBranchId === mainBranchId;
+  };
+
+  // Strictly isolated branch-scoped views exposed to all business modules
+  const branchProducts = useMemo(() => products.filter(p => belongsToBranch(p.branchId, activeBranchId)), [products, activeBranchId, mainBranchId]);
+  const branchCategories = useMemo(() => categories.filter(c => belongsToBranch(c.branchId, activeBranchId)), [categories, activeBranchId, mainBranchId]);
+  const branchSales = useMemo(() => sales.filter(s => belongsToBranch(s.branchId, activeBranchId)), [sales, activeBranchId, mainBranchId]);
+  const branchCustomers = useMemo(() => customers.filter(c => belongsToBranch(c.branchId, activeBranchId)), [customers, activeBranchId, mainBranchId]);
+  const branchCustomerComplaints = useMemo(() => customerComplaints.filter(c => belongsToBranch(c.branchId, activeBranchId)), [customerComplaints, activeBranchId, mainBranchId]);
+  const branchExpenses = useMemo(() => expenses.filter(e => belongsToBranch(e.branchId, activeBranchId)), [expenses, activeBranchId, mainBranchId]);
+  const branchReturns = useMemo(() => returns.filter(r => belongsToBranch(r.branchId, activeBranchId)), [returns, activeBranchId, mainBranchId]);
+  const branchSuppliers = useMemo(() => suppliers.filter(s => belongsToBranch(s.branchId, activeBranchId)), [suppliers, activeBranchId, mainBranchId]);
+  const branchPurchaseOrders = useMemo(() => purchaseOrders.filter(po => belongsToBranch(po.branchId, activeBranchId)), [purchaseOrders, activeBranchId, mainBranchId]);
+  const branchReturnPurchaseOrders = useMemo(() => returnPurchaseOrders.filter(rpo => belongsToBranch(rpo.branchId, activeBranchId)), [returnPurchaseOrders, activeBranchId, mainBranchId]);
+  const branchStockAdjustments = useMemo(() => stockAdjustments.filter(sa => belongsToBranch(sa.branchId, activeBranchId)), [stockAdjustments, activeBranchId, mainBranchId]);
+  const branchEmployees = useMemo(() => employees.filter(e => belongsToBranch(e.branchId, activeBranchId)), [employees, activeBranchId, mainBranchId]);
+  const branchPayrollRecords = useMemo(() => payrollRecords.filter(pr => belongsToBranch(pr.branchId, activeBranchId)), [payrollRecords, activeBranchId, mainBranchId]);
+  const branchAttendanceRecords = useMemo(() => attendanceRecords.filter(ar => belongsToBranch(ar.branchId, activeBranchId)), [attendanceRecords, activeBranchId, mainBranchId]);
+  const branchLogs = useMemo(() => logs.filter(l => belongsToBranch(l.branchId, activeBranchId)), [logs, activeBranchId, mainBranchId]);
+
   const clientIdRef = useRef<string>(`cli_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
   const storeEtagRef = useRef<string | null>(null);
   const lastPersistedSlicesRef = useRef<Record<string, any>>({});
@@ -594,13 +636,13 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     users, products, categories, units, sales, customers,
     expenses, expenseCategories, logs, returns, suppliers,
     purchaseOrders, returnPurchaseOrders, settings, employees,
-    payrollRecords, attendanceRecords, customerComplaints, stockAdjustments
+    payrollRecords, attendanceRecords, customerComplaints, stockAdjustments, branchTransfers
   });
   latestStoreDataRef.current = {
     users, products, categories, units, sales, customers,
     expenses, expenseCategories, logs, returns, suppliers,
     purchaseOrders, returnPurchaseOrders, settings, employees,
-    payrollRecords, attendanceRecords, customerComplaints, stockAdjustments
+    payrollRecords, attendanceRecords, customerComplaints, stockAdjustments, branchTransfers
   };
 
   const refreshSyncIndicators = (overrideTenant?: string, overrideBType?: string) => {
@@ -675,6 +717,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       writeIfChanged(bKey('attendance'), cleanData.attendanceRecords);
       writeIfChanged(bKey('customer_complaints'), cleanData.customerComplaints);
       writeIfChanged(bKey('stock_adjustments'), cleanData.stockAdjustments);
+      writeIfChanged(bKey('branch_transfers'), cleanData.branchTransfers);
     } catch (e) {
       console.warn("Could not save to localStorage:", e);
     }
@@ -804,6 +847,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     if (cleanData.attendanceRecords !== undefined) setAttendanceRecords(cleanData.attendanceRecords);
     if (cleanData.customerComplaints !== undefined) setCustomerComplaints(cleanData.customerComplaints);
     if (cleanData.stockAdjustments !== undefined) setStockAdjustments(cleanData.stockAdjustments);
+    if (cleanData.branchTransfers !== undefined) setBranchTransfers(cleanData.branchTransfers);
 
     // Update lastSyncedDataRef with full merged snapshot shape so incoming server data never triggers an echo POST /api/store
     try {
@@ -1517,7 +1561,8 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       payrollRecords,
       attendanceRecords,
       customerComplaints,
-      stockAdjustments
+      stockAdjustments,
+      branchTransfers
     };
 
     const currentBType = (activeBusinessTypeRef.current || settings?.businessType || 'RETAIL') as BusinessType;
@@ -1637,10 +1682,11 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     payrollRecords,
     attendanceRecords,
     customerComplaints,
-    stockAdjustments
+    stockAdjustments,
+    branchTransfers
   ]);
   
-  const logAction = (type: LogEntry['type'], description: string, actor?: User) => {
+  const logAction = (type: LogEntry['type'], description: string, actor?: User, overrideBranch?: { id: string; name: string }) => {
       const currentUser = actor || user;
       const newLog: LogEntry = {
           id: Math.random().toString(36).substr(2, 9),
@@ -1648,7 +1694,9 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           userId: currentUser?.id || 'system',
           userName: currentUser?.name || 'System',
           type,
-          description
+          description,
+          branchId: overrideBranch?.id || activeBranch.id,
+          branchName: overrideBranch?.name || activeBranch.name
       };
       setLogs(prev => [newLog, ...prev].slice(0, 1000));
   };
@@ -2127,7 +2175,9 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       const activeType = (activeBusinessTypeRef.current || settings.businessType || 'RETAIL') as BusinessType;
       const stamped: Product = {
         ...product,
-        businessType: product.businessType || activeType
+        businessType: product.businessType || activeType,
+        branchId: product.branchId || activeBranch.id,
+        branchName: product.branchName || activeBranch.name
       };
       setProducts(prev => [...prev, stamped]);
       logAction('INVENTORY', `Added product: ${product.name}`);
@@ -2139,7 +2189,9 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       const stampedList: Product[] = newProducts.map(product => ({
         ...product,
         businessType: product.businessType || activeType,
-        isAvailable: product.isAvailable !== undefined ? product.isAvailable : true
+        isAvailable: product.isAvailable !== undefined ? product.isAvailable : true,
+        branchId: product.branchId || activeBranch.id,
+        branchName: product.branchName || activeBranch.name
       }));
       setProducts(prev => [...prev, ...stampedList]);
       logAction('INVENTORY', `Imported ${stampedList.length} products via Excel template`);
@@ -2147,17 +2199,24 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   const updateProduct = (product: Product) => {
       const oldProduct = products.find(p => p.id === product.id);
-      if (oldProduct && oldProduct.stock !== product.stock) {
+      const resolvedBranchId = product.branchId || oldProduct?.branchId || activeBranch.id;
+      const resolvedBranchName = product.branchName || oldProduct?.branchName || activeBranch.name;
+      const scopedProduct: Product = {
+        ...product,
+        branchId: resolvedBranchId,
+        branchName: resolvedBranchName
+      };
+      if (oldProduct && oldProduct.stock !== scopedProduct.stock) {
           const prevStock = oldProduct.stock;
-          const newStock = product.stock;
+          const newStock = scopedProduct.stock;
           const diff = Math.abs(newStock - prevStock);
           const isIncrease = newStock > prevStock;
 
           const adj: StockAdjustment = {
               id: Math.random().toString(36).substr(2, 9).toUpperCase(),
-              productId: product.id,
-              productName: product.name,
-              sku: product.sku,
+              productId: scopedProduct.id,
+              productName: scopedProduct.name,
+              sku: scopedProduct.sku,
               type: 'CUSTOM',
               customReason: settings.language === 'sw' ? 'Marekebisho Kupitia Hariri' : 'Stock Update via Edit',
               direction: isIncrease ? 'INCREASE' : 'DECREASE',
@@ -2167,13 +2226,15 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               date: new Date().toISOString(),
               adjustedBy: user?.name || (settings.language === 'sw' ? 'Mhudumu' : 'Operator'),
               notes: settings.language === 'sw' ? 'Marekebisho ya stoki kupitia fomu ya bidhaa' : 'Updated stock level from product form',
-              costImpact: diff * (product.buyingPrice || 0)
+              costImpact: diff * (scopedProduct.buyingPrice || 0),
+              branchId: resolvedBranchId,
+              branchName: resolvedBranchName
           };
 
           setStockAdjustments(prev => [adj, ...prev]);
       }
-      setProducts(prev => prev.map(p => p.id === product.id ? product : p));
-      logAction('INVENTORY', `Updated product: ${product.name}`);
+      setProducts(prev => prev.map(p => p.id === scopedProduct.id ? scopedProduct : p));
+      logAction('INVENTORY', `Updated product: ${scopedProduct.name}`);
   };
 
   const deleteProduct = (id: string) => {
@@ -2183,24 +2244,35 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   const addStockAdjustment = (adj: StockAdjustment) => {
-      setStockAdjustments(prev => [adj, ...prev]);
+      const stampedAdj: StockAdjustment = {
+          ...adj,
+          branchId: adj.branchId || activeBranch.id,
+          branchName: adj.branchName || activeBranch.name
+      };
+      setStockAdjustments(prev => [stampedAdj, ...prev]);
       
       // Update product stock based on adjustment type
       setProducts(prev => prev.map(p => {
-          if (p.id === adj.productId) {
-              const isIncrease = adj.type === 'RETURNED' || (adj.type === 'CUSTOM' && adj.direction === 'INCREASE');
-              const qtyDiff = isIncrease ? adj.quantity : -adj.quantity;
+          if (p.id === stampedAdj.productId) {
+              const isIncrease = stampedAdj.type === 'RETURNED' || (stampedAdj.type === 'CUSTOM' && stampedAdj.direction === 'INCREASE');
+              const qtyDiff = isIncrease ? stampedAdj.quantity : -stampedAdj.quantity;
               return { ...p, stock: p.stock + qtyDiff };
           }
           return p;
       }));
       
-      logAction('INVENTORY', `Stock Adjustment (${adj.type}): ${adj.productName} adjusted by ${adj.quantity}`);
+      logAction('INVENTORY', `Stock Adjustment (${stampedAdj.type}): ${stampedAdj.productName} adjusted by ${stampedAdj.quantity}`);
   };
 
   const addCategory = (name: string) => {
       const activeType = (activeBusinessTypeRef.current || settings.businessType || 'RETAIL') as BusinessType;
-      const newCat = { id: Math.random().toString(36).substr(2, 9), name, businessType: activeType };
+      const newCat: Category = {
+          id: Math.random().toString(36).substr(2, 9),
+          name,
+          businessType: activeType,
+          branchId: activeBranch.id,
+          branchName: activeBranch.name
+      };
       setCategories(prev => [...prev, newCat]);
       return newCat.id;
   };
@@ -2371,14 +2443,16 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       const stampedCustomer: Customer = {
         ...customer,
         businessType: customer.businessType || activeType,
-        customerBusinessType: customer.customerBusinessType || activeType
+        customerBusinessType: customer.customerBusinessType || activeType,
+        branchId: customer.branchId || activeBranch.id,
+        branchName: customer.branchName || activeBranch.name
       };
       setCustomers(prev => [...prev, stampedCustomer]);
       logAction('CUSTOMER', `Added customer: ${customer.name}`);
   };
 
   const updateCustomer = (customer: Customer) => {
-      setCustomers(prev => prev.map(c => c.id === customer.id ? customer : c));
+      setCustomers(prev => prev.map(c => c.id === customer.id ? { ...customer, branchId: customer.branchId || c.branchId || activeBranch.id, branchName: customer.branchName || c.branchName || activeBranch.name } : c));
       logAction('CUSTOMER', `Updated customer: ${customer.name}`);
   };
 
@@ -2389,12 +2463,17 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   const addCustomerComplaint = (complaint: CustomerComplaint) => {
-      setCustomerComplaints(prev => [complaint, ...prev]);
+      const stamped: CustomerComplaint = {
+        ...complaint,
+        branchId: complaint.branchId || activeBranch.id,
+        branchName: complaint.branchName || activeBranch.name
+      };
+      setCustomerComplaints(prev => [stamped, ...prev]);
       logAction('CUSTOMER', `Added incident/complaint for ${complaint.customerName} involving washer ${complaint.washerStaffName}`);
   };
 
   const updateCustomerComplaint = (complaint: CustomerComplaint) => {
-      setCustomerComplaints(prev => prev.map(c => c.id === complaint.id ? complaint : c));
+      setCustomerComplaints(prev => prev.map(c => c.id === complaint.id ? { ...complaint, branchId: complaint.branchId || c.branchId || activeBranch.id, branchName: complaint.branchName || c.branchName || activeBranch.name } : c));
       logAction('CUSTOMER', `Updated incident/complaint #${complaint.id}`);
   };
 
@@ -2417,7 +2496,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   const updateExpense = (expense: Expense) => {
-      setExpenses(prev => prev.map(e => e.id === expense.id ? expense : e));
+      setExpenses(prev => prev.map(e => e.id === expense.id ? { ...expense, branchId: expense.branchId || e.branchId || activeBranch.id, branchName: expense.branchName || e.branchName || activeBranch.name } : e));
       logAction('EXPENSE', `Updated expense: ${expense.description}`);
   };
 
@@ -2435,7 +2514,12 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   const processReturn = (returnData: Return) => {
-      setReturns(prev => [returnData, ...prev]);
+      const stampedReturn: Return = {
+        ...returnData,
+        branchId: returnData.branchId || activeBranch.id,
+        branchName: returnData.branchName || activeBranch.name
+      };
+      setReturns(prev => [stampedReturn, ...prev]);
       const sale = sales.find(s => s.id === returnData.saleId);
       if (sale) {
           const updatedSale = { ...sale, refundedAmount: (sale.refundedAmount || 0) + returnData.totalRefundAmount };
@@ -2454,7 +2538,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   const updateReturn = (returnData: Return) => {
-      setReturns(prev => prev.map(r => r.id === returnData.id ? returnData : r));
+      setReturns(prev => prev.map(r => r.id === returnData.id ? { ...returnData, branchId: returnData.branchId || r.branchId || activeBranch.id, branchName: returnData.branchName || r.branchName || activeBranch.name } : r));
       logAction('RETURNS', `Updated return #${returnData.id}`);
   };
 
@@ -2480,12 +2564,13 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   const addSupplier = (supplier: Supplier) => {
-      setSuppliers(prev => [...prev, supplier]);
+      const stamped: Supplier = { ...supplier, branchId: supplier.branchId || activeBranch.id, branchName: supplier.branchName || activeBranch.name };
+      setSuppliers(prev => [...prev, stamped]);
       logAction('SUPPLIER', `Added supplier: ${supplier.name}`);
   };
 
   const updateSupplier = (supplier: Supplier) => {
-      setSuppliers(prev => prev.map(s => s.id === supplier.id ? supplier : s));
+      setSuppliers(prev => prev.map(s => s.id === supplier.id ? { ...supplier, branchId: supplier.branchId || s.branchId || activeBranch.id, branchName: supplier.branchName || s.branchName || activeBranch.name } : s));
       logAction('SUPPLIER', `Updated supplier: ${supplier.name}`);
   };
 
@@ -2496,12 +2581,13 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   const addEmployee = (emp: Employee) => {
-      setEmployees(prev => [...prev, emp]);
+      const stamped: Employee = { ...emp, branchId: emp.branchId || activeBranch.id, branchName: emp.branchName || activeBranch.name };
+      setEmployees(prev => [...prev, stamped]);
       logAction('USER_MGMT', `Added Employee: ${emp.name}`);
   };
 
   const updateEmployee = (emp: Employee) => {
-      setEmployees(prev => prev.map(e => e.id === emp.id ? emp : e));
+      setEmployees(prev => prev.map(e => e.id === emp.id ? { ...emp, branchId: emp.branchId || e.branchId || activeBranch.id, branchName: emp.branchName || e.branchName || activeBranch.name } : e));
       logAction('USER_MGMT', `Updated Employee: ${emp.name}`);
   };
 
@@ -2512,22 +2598,24 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   const addPayrollRecord = (record: PayrollRecord) => {
-      setPayrollRecords(prev => [...prev, record]);
+      const stamped: PayrollRecord = { ...record, branchId: record.branchId || activeBranch.id, branchName: record.branchName || activeBranch.name };
+      setPayrollRecords(prev => [...prev, stamped]);
       logAction('PAYROLL', `Added Payroll for Employee ID ${record.employeeId}, Month ${record.month}/${record.year}`);
   };
 
   const updatePayrollRecord = (record: PayrollRecord) => {
-      setPayrollRecords(prev => prev.map(r => r.id === record.id ? record : r));
+      setPayrollRecords(prev => prev.map(r => r.id === record.id ? { ...record, branchId: record.branchId || r.branchId || activeBranch.id, branchName: record.branchName || r.branchName || activeBranch.name } : r));
       logAction('PAYROLL', `Updated Payroll ID ${record.id} status to ${record.status}`);
   };
 
   const addAttendanceRecord = (record: AttendanceRecord) => {
-      setAttendanceRecords(prev => [...prev, record]);
+      const stamped: AttendanceRecord = { ...record, branchId: record.branchId || activeBranch.id, branchName: record.branchName || activeBranch.name };
+      setAttendanceRecords(prev => [...prev, stamped]);
       logAction('ATTENDANCE', `Signed In: ${record.employeeName} at ${new Date(record.signInTime).toLocaleTimeString()}`);
   };
 
   const updateAttendanceRecord = (record: AttendanceRecord) => {
-      setAttendanceRecords(prev => prev.map(r => r.id === record.id ? record : r));
+      setAttendanceRecords(prev => prev.map(r => r.id === record.id ? { ...record, branchId: record.branchId || r.branchId || activeBranch.id, branchName: record.branchName || r.branchName || activeBranch.name } : r));
       if (record.signOutTime) {
           logAction('ATTENDANCE', `Signed Out: ${record.employeeName} at ${new Date(record.signOutTime).toLocaleTimeString()}`);
       }
@@ -2535,13 +2623,18 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   const addPurchaseOrder = (po: PurchaseOrder) => {
       // Store the initial total as originalTotalCost
-      const poWithOriginal = { ...po, originalTotalCost: po.totalCost };
+      const poWithOriginal: PurchaseOrder = {
+        ...po,
+        originalTotalCost: po.totalCost,
+        branchId: po.branchId || activeBranch.id,
+        branchName: po.branchName || activeBranch.name
+      };
       setPurchaseOrders(prev => [poWithOriginal, ...prev]);
       logAction('PURCHASE_ORDER', `Created PO #${po.id} for ${po.supplierName}`);
   };
 
   const updatePurchaseOrder = (po: PurchaseOrder) => {
-      setPurchaseOrders(prev => prev.map(p => p.id === po.id ? po : p));
+      setPurchaseOrders(prev => prev.map(p => p.id === po.id ? { ...po, branchId: po.branchId || p.branchId || activeBranch.id, branchName: po.branchName || p.branchName || activeBranch.name } : p));
       logAction('PURCHASE_ORDER', `Updated PO #${po.id}`);
   };
 
@@ -2594,7 +2687,12 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   const addReturnPurchaseOrder = (ret: ReturnPurchaseOrder) => {
-      setReturnPurchaseOrders(prev => [ret, ...prev]);
+      const stampedRet: ReturnPurchaseOrder = {
+        ...ret,
+        branchId: ret.branchId || activeBranch.id,
+        branchName: ret.branchName || activeBranch.name
+      };
+      setReturnPurchaseOrders(prev => [stampedRet, ...prev]);
       
       // 1. Deduct Stock (Always happens on return)
       ret.items.forEach(item => {
@@ -2672,7 +2770,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           // 1. Immediately persist current state to oldType partition
           const currentData = {
               users, products, categories, units, sales, customers, customerComplaints, expenses, expenseCategories,
-              returns, suppliers, purchaseOrders, returnPurchaseOrders, stockAdjustments,
+              returns, suppliers, purchaseOrders, returnPurchaseOrders, stockAdjustments, branchTransfers,
               employees, payrollRecords, attendanceRecords, logs, settings
           };
           const cleanOldData = sanitizeStoreForBusinessType(currentData, oldType as BusinessType);
@@ -2754,7 +2852,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       // Also post immediately to /api/store with current tenant + partition
       const currentData = {
           users, products, categories, units, sales, customers, customerComplaints, expenses, expenseCategories,
-          returns, suppliers, purchaseOrders, returnPurchaseOrders, stockAdjustments,
+          returns, suppliers, purchaseOrders, returnPurchaseOrders, stockAdjustments, branchTransfers,
           employees, payrollRecords, attendanceRecords, logs, settings: scopedNewSettings
       };
       const cleanStore = sanitizeStoreForBusinessType(currentData, oldType as BusinessType);
@@ -2912,6 +3010,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               setPurchaseOrders(bData.purchaseOrders);
               setReturnPurchaseOrders(bData.returnPurchaseOrders);
               setStockAdjustments(bData.stockAdjustments);
+              setBranchTransfers(bData.branchTransfers || []);
               setEmployees(bData.employees);
               setPayrollRecords(bData.payrollRecords);
               setAttendanceRecords(bData.attendanceRecords);
@@ -3015,6 +3114,36 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       }
   };
 
+  // Anchor any legacy records (missing branchId) to the current main branch so they never leak into new branches
+  const anchorLegacyRecordsToBranch = (anchorBranchId: string, anchorBranchName?: string) => {
+    const stampIfMissing = <T extends { branchId?: string; branchName?: string }>(list: T[]): T[] => {
+      let changed = false;
+      const next = list.map(item => {
+        if (!item.branchId) {
+          changed = true;
+          return { ...item, branchId: anchorBranchId, ...(anchorBranchName && !item.branchName ? { branchName: anchorBranchName } : {}) };
+        }
+        return item;
+      });
+      return changed ? next : list;
+    };
+    setProducts(prev => stampIfMissing(prev));
+    setCategories(prev => stampIfMissing(prev));
+    setSales(prev => stampIfMissing(prev));
+    setCustomers(prev => stampIfMissing(prev));
+    setCustomerComplaints(prev => stampIfMissing(prev));
+    setExpenses(prev => stampIfMissing(prev));
+    setReturns(prev => stampIfMissing(prev));
+    setSuppliers(prev => stampIfMissing(prev));
+    setPurchaseOrders(prev => stampIfMissing(prev));
+    setReturnPurchaseOrders(prev => stampIfMissing(prev));
+    setStockAdjustments(prev => stampIfMissing(prev));
+    setEmployees(prev => stampIfMissing(prev));
+    setPayrollRecords(prev => stampIfMissing(prev));
+    setAttendanceRecords(prev => stampIfMissing(prev));
+    setLogs(prev => stampIfMissing(prev));
+  };
+
   // Branch management operations
   const setActiveBranch = (branchId: string) => {
     const target = accessibleBranches.find(b => b.id === branchId);
@@ -3033,7 +3162,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       ...settings,
       activeBranchId: branchId
     });
-    logAction('SETTINGS', `Tawi linalotumika limebadilishwa kuwa: ${target.name} (${target.code})`);
+    logAction('SETTINGS', `Tawi linalotumika limebadilishwa kuwa: ${target.name} (${target.code})`, undefined, { id: target.id, name: target.name });
     showAlert(
       settings.language === 'sw' ? 'Tawi Limebadilishwa' : 'Branch Switched',
       settings.language === 'sw'
@@ -3044,6 +3173,10 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   const addBranch = (branchData: Omit<Branch, 'id' | 'createdAt'>): Branch => {
     branchEditedSinceSyncRef.current = true;
+    const existingMain = branches.find(b => b.isMain) || branches[0];
+    if (existingMain) {
+      anchorLegacyRecordsToBranch(existingMain.id, existingMain.name);
+    }
     const newBranch: Branch = {
       ...branchData,
       id: 'branch_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
@@ -3059,18 +3192,24 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       branches: updatedBranches,
       activeBranchId: newBranch.id
     });
-    logAction('SETTINGS', `Tawi jipya limesajiliwa: ${newBranch.name} (${newBranch.code})`);
+    logAction('SETTINGS', `Tawi jipya limesajiliwa: ${newBranch.name} (${newBranch.code})`, undefined, { id: newBranch.id, name: newBranch.name });
     showAlert(
       settings.language === 'sw' ? 'Tawi Limesajiliwa!' : 'Branch Created!',
       settings.language === 'sw'
-        ? `Tawi la "${newBranch.name}" limesajiliwa kikamilifu na sasa lipo tayari kutumika.`
-        : `Branch "${newBranch.name}" created successfully and is now active.`
+        ? `Tawi la "${newBranch.name}" limesajiliwa kikamilifu likiwa safi (bila data za matawi mengine) na sasa lipo tayari kutumika.`
+        : `Branch "${newBranch.name}" created with isolated empty data and is now active.`
     );
     return newBranch;
   };
 
   const updateBranch = (id: string, updates: Partial<Branch>) => {
     branchEditedSinceSyncRef.current = true;
+    if (updates.isMain) {
+      const existingMain = branches.find(b => b.isMain) || branches[0];
+      if (existingMain) {
+        anchorLegacyRecordsToBranch(existingMain.id, existingMain.name);
+      }
+    }
     const updatedBranches = branches.map(b => {
       if (b.id === id) {
         return { ...b, ...updates };
@@ -3123,6 +3262,10 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     const target = branches.find(b => b.id === id);
     if (!target) return;
     branchEditedSinceSyncRef.current = true;
+    const existingMain = branches.find(b => b.isMain) || branches[0];
+    if (existingMain) {
+      anchorLegacyRecordsToBranch(existingMain.id, existingMain.name);
+    }
     const updatedBranches = branches.map(b => ({
       ...b,
       isMain: b.id === id
@@ -3136,6 +3279,315 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       settings.language === 'sw' ? 'Tawi Kuu Limebadilishwa' : 'Main Branch Set',
       settings.language === 'sw' ? `"${target.name}" sasa ndilo Tawi Kuu la biashara.` : `"${target.name}" is now the primary branch.`
     );
+  };
+
+  // Cross-branch item/stock transfer engine (server-verified online + seamless offline fallback)
+  const transferItemsBetweenBranches = async (payload: {
+    fromBranchId: string;
+    toBranchId: string;
+    items: { productId: string; quantity: number }[];
+    notes?: string;
+  }): Promise<{ success: boolean; message: string; transfer?: BranchTransfer }> => {
+    const sw = settings.language === 'sw';
+    const { fromBranchId, toBranchId, notes } = payload;
+    const rawItems = Array.isArray(payload.items) ? payload.items : [];
+
+    if (!fromBranchId || !toBranchId || fromBranchId === toBranchId) {
+      return {
+        success: false,
+        message: sw ? 'Chagua matawi mawili tofauti (tawi linalotuma na linalopokea).' : 'Please select two different branches (source and destination).'
+      };
+    }
+
+    const fromBranch = branches.find(b => b.id === fromBranchId);
+    const toBranch = branches.find(b => b.id === toBranchId);
+    if (!fromBranch || !toBranch) {
+      return {
+        success: false,
+        message: sw ? 'Tawi lililochaguliwa halijapatikana.' : 'Selected branch was not found.'
+      };
+    }
+
+    if (isBranchRestricted && !accessibleBranches.some(b => b.id === fromBranchId)) {
+      return {
+        success: false,
+        message: sw ? 'Huna ruhusa ya kutuma bidhaa kutoka tawi hili.' : 'You do not have permission to transfer items from this branch.'
+      };
+    }
+
+    // Aggregate duplicate productIds in the same transfer payload
+    const aggregatedMap = new Map<string, number>();
+    for (const row of rawItems) {
+      const qty = Number(row.quantity);
+      if (!row.productId || !Number.isFinite(qty) || qty <= 0) continue;
+      aggregatedMap.set(row.productId, (aggregatedMap.get(row.productId) || 0) + qty);
+    }
+
+    if (aggregatedMap.size === 0) {
+      return {
+        success: false,
+        message: sw ? 'Chagua angalau bidhaa moja yenye idadi sahihi (> 0).' : 'Select at least one product with a valid quantity greater than zero.'
+      };
+    }
+
+    const sourceProductsPool = products.filter(p => belongsToBranch(p.branchId, fromBranchId));
+    const validatedEntries: Array<{ sourceProduct: Product; quantity: number }> = [];
+
+    for (const [productId, quantity] of aggregatedMap.entries()) {
+      const sp = sourceProductsPool.find(p => p.id === productId);
+      if (!sp) {
+        return {
+          success: false,
+          message: sw ? 'Bidhaa haipatikani kwenye tawi linalotuma.' : 'Product not found in source branch.'
+        };
+      }
+      if (sp.trackStock !== false && quantity > sp.stock) {
+        return {
+          success: false,
+          message: sw
+            ? `Stoki ya "${sp.name}" haitoshi kwenye ${fromBranch.name} (zilizopo: ${sp.stock}, unazotuma: ${quantity}).`
+            : `Insufficient stock for "${sp.name}" in ${fromBranch.name} (available: ${sp.stock}, requested: ${quantity}).`
+        };
+      }
+      validatedEntries.push({ sourceProduct: sp, quantity });
+    }
+
+    const nowIso = new Date().toISOString();
+    const dateStamp = nowIso.slice(0, 10).replace(/-/g, '');
+    const randSuffix = Math.floor(1000 + Math.random() * 9000);
+    const transferId = `trf_${Date.now()}_${randSuffix}`;
+    const transferNumber = `TRF-${dateStamp}-${randSuffix}`;
+    const activeType = (activeBusinessTypeRef.current || settings.businessType || 'RETAIL') as BusinessType;
+    const currentTenant = activeTenantIdRef.current || settings.tenantId || 'default';
+    const cleanNotes = (notes || '').trim().slice(0, 500);
+
+    // Build updated local arrays cleanly
+    let nextProducts = products.map(p => (
+      !p.branchId ? { ...p, branchId: mainBranchId, branchName: (branches.find(b => b.id === mainBranchId)?.name || 'Tawi Kuu') } : { ...p }
+    ));
+    let nextCategories = categories.map(c => (
+      !c.branchId ? { ...c, branchId: mainBranchId } : { ...c }
+    ));
+    const newAdjustments: StockAdjustment[] = [];
+    const transferItems: BranchTransferItem[] = [];
+
+    for (const { sourceProduct, quantity } of validatedEntries) {
+      // 1. Deduct from source branch product
+      const srcIdx = nextProducts.findIndex(p => p.id === sourceProduct.id);
+      if (srcIdx === -1) continue;
+      const prevSrcStock = nextProducts[srcIdx].stock;
+      const deductedSrc = deductProductStockFEFO(nextProducts[srcIdx], quantity);
+      nextProducts[srcIdx] = {
+        ...deductedSrc,
+        branchId: fromBranchId,
+        branchName: fromBranch.name
+      };
+
+      newAdjustments.push({
+        id: `ADJ-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+        productId: sourceProduct.id,
+        productName: sourceProduct.name,
+        sku: sourceProduct.sku,
+        type: 'CUSTOM',
+        customReason: sw ? `Uhamisho Kwenda ${toBranch.name}` : `Transfer Out to ${toBranch.name}`,
+        direction: 'DECREASE',
+        quantity,
+        previousStock: prevSrcStock,
+        newStock: nextProducts[srcIdx].stock,
+        date: nowIso,
+        adjustedBy: user?.name || 'Admin',
+        notes: `${transferNumber}${cleanNotes ? ` - ${cleanNotes}` : ''}`,
+        costImpact: quantity * (sourceProduct.buyingPrice || 0),
+        branchId: fromBranchId,
+        branchName: fromBranch.name
+      });
+
+      // 2. Ensure matching category exists in destination branch
+      const sourceCat = nextCategories.find(c => c.id === sourceProduct.categoryId);
+      let destCategoryId = sourceProduct.categoryId;
+      if (sourceCat) {
+        const existingDestCat = nextCategories.find(
+          c => belongsToBranch(c.branchId, toBranchId) && c.name.trim().toLowerCase() === sourceCat.name.trim().toLowerCase()
+        );
+        if (existingDestCat) {
+          destCategoryId = existingDestCat.id;
+        } else {
+          const createdCat: Category = {
+            id: `cat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            name: sourceCat.name,
+            businessType: activeType,
+            tenantId: currentTenant,
+            branchId: toBranchId,
+            branchName: toBranch.name
+          };
+          nextCategories.push(createdCat);
+          destCategoryId = createdCat.id;
+        }
+      }
+
+      // 3. Find or create product in destination branch
+      const normSku = (sourceProduct.sku || '').trim().toLowerCase();
+      const normName = (sourceProduct.name || '').trim().toLowerCase();
+      const destIdx = nextProducts.findIndex(p =>
+        belongsToBranch(p.branchId, toBranchId) && (
+          (normSku && (p.sku || '').trim().toLowerCase() === normSku) ||
+          (p.name || '').trim().toLowerCase() === normName
+        )
+      );
+
+      let destinationProductId: string;
+      let prevDestStock = 0;
+      let newDestStock = quantity;
+
+      if (destIdx >= 0) {
+        const destProd = nextProducts[destIdx];
+        destinationProductId = destProd.id;
+        prevDestStock = destProd.stock;
+        newDestStock = destProd.trackStock === false ? destProd.stock : destProd.stock + quantity;
+        nextProducts[destIdx] = {
+          ...destProd,
+          stock: newDestStock,
+          branchId: toBranchId,
+          branchName: toBranch.name
+        };
+      } else {
+        destinationProductId = `prod_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const clonedProduct: Product = {
+          ...sourceProduct,
+          id: destinationProductId,
+          categoryId: destCategoryId,
+          stock: sourceProduct.trackStock === false ? sourceProduct.stock : quantity,
+          openBalance: sourceProduct.trackStock === false ? sourceProduct.openBalance : quantity,
+          batches: undefined,
+          businessType: activeType,
+          tenantId: currentTenant,
+          branchId: toBranchId,
+          branchName: toBranch.name
+        };
+        nextProducts.push(clonedProduct);
+        prevDestStock = 0;
+        newDestStock = clonedProduct.stock;
+      }
+
+      newAdjustments.push({
+        id: `ADJ-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+        productId: destinationProductId,
+        productName: sourceProduct.name,
+        sku: sourceProduct.sku,
+        type: 'CUSTOM',
+        customReason: sw ? `Uhamisho Kutoka ${fromBranch.name}` : `Transfer In from ${fromBranch.name}`,
+        direction: 'INCREASE',
+        quantity,
+        previousStock: prevDestStock,
+        newStock: newDestStock,
+        date: nowIso,
+        adjustedBy: user?.name || 'Admin',
+        notes: `${transferNumber}${cleanNotes ? ` - ${cleanNotes}` : ''}`,
+        costImpact: quantity * (sourceProduct.buyingPrice || 0),
+        branchId: toBranchId,
+        branchName: toBranch.name
+      });
+
+      transferItems.push({
+        sourceProductId: sourceProduct.id,
+        destinationProductId,
+        productName: sourceProduct.name,
+        sku: sourceProduct.sku,
+        unit: sourceProduct.unit,
+        quantity,
+        buyingPrice: sourceProduct.buyingPrice || 0,
+        sellingPrice: sourceProduct.price || 0
+      });
+    }
+
+    const totalQuantity = transferItems.reduce((sum, it) => sum + it.quantity, 0);
+    const totalValue = transferItems.reduce((sum, it) => sum + (it.quantity * (it.buyingPrice || it.sellingPrice || 0)), 0);
+
+    const transferRecord: BranchTransfer = {
+      id: transferId,
+      transferNumber,
+      fromBranchId,
+      fromBranchName: fromBranch.name,
+      toBranchId,
+      toBranchName: toBranch.name,
+      items: transferItems,
+      totalItemsCount: transferItems.length,
+      totalQuantity,
+      totalValue,
+      notes: cleanNotes || undefined,
+      status: 'COMPLETED',
+      transferredBy: user?.name || 'Admin',
+      transferredById: user?.id,
+      date: nowIso,
+      businessType: activeType,
+      tenantId: currentTenant
+    };
+
+    // Attempt server-verified atomic transfer when online with an active session token
+    const isOfflineNow = typeof navigator !== 'undefined' && !navigator.onLine;
+    const missingAuthToken = !getSessionToken();
+
+    if (!isOfflineNow && !missingAuthToken) {
+      try {
+        const res = await authFetch('/api/branches/transfer?bType=' + encodeURIComponent(activeType) + '&tenantId=' + encodeURIComponent(currentTenant), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Client-Id': clientIdRef.current
+          },
+          body: JSON.stringify({
+            transferId,
+            transferNumber,
+            fromBranchId,
+            toBranchId,
+            items: validatedEntries.map(v => ({ productId: v.sourceProduct.id, quantity: v.quantity })),
+            notes: cleanNotes,
+            bType: activeType,
+            tenantId: currentTenant
+          })
+        });
+
+        if (res.ok) {
+          const json = await res.json();
+          if (json?.etag) storeEtagRef.current = json.etag;
+          if (json?.store && typeof json.store === 'object') {
+            applyStoreData(json.store, activeType);
+            persistToLocalStorage(json.store, activeType, currentTenant);
+            return {
+              success: true,
+              transfer: json.transfer || transferRecord,
+              message: sw
+                ? `Bidhaa ${transferItems.length} (jumla ${totalQuantity}) zimehamishwa kutoka "${fromBranch.name}" kwenda "${toBranch.name}".`
+                : `Transferred ${transferItems.length} item(s) (${totalQuantity} units) from "${fromBranch.name}" to "${toBranch.name}".`
+            };
+          }
+        } else if (res.status >= 400 && res.status < 500 && res.status !== 404) {
+          const errJson = await res.json().catch(() => ({}));
+          return {
+            success: false,
+            message: errJson?.error || (sw ? 'Uhamisho umeshindwa kwenye seva.' : 'Transfer rejected by server.')
+          };
+        }
+      } catch {
+        // Fallback cleanly to local + offline sync queue if network dropped mid-request
+      }
+    }
+
+    // Apply locally (offline or fallback) — auto-sync will push to server
+    setProducts(nextProducts);
+    setCategories(nextCategories);
+    setStockAdjustments(prev => [...newAdjustments, ...prev]);
+    setBranchTransfers(prev => [transferRecord, ...prev]);
+    logAction('INVENTORY', `Transfer ${transferNumber}: Sent ${transferItems.length} item(s) (${totalQuantity} units) to ${toBranch.name}`, undefined, { id: fromBranchId, name: fromBranch.name });
+    logAction('INVENTORY', `Transfer ${transferNumber}: Received ${transferItems.length} item(s) (${totalQuantity} units) from ${fromBranch.name}`, undefined, { id: toBranchId, name: toBranch.name });
+
+    return {
+      success: true,
+      transfer: transferRecord,
+      message: sw
+        ? `Bidhaa ${transferItems.length} (jumla ${totalQuantity}) zimehamishwa kutoka "${fromBranch.name}" kwenda "${toBranch.name}".`
+        : `Transferred ${transferItems.length} item(s) (${totalQuantity} units) from "${fromBranch.name}" to "${toBranch.name}".`
+    };
   };
 
   const formatPrice = (amount: number) => new Intl.NumberFormat('en-TZ', { style: 'currency', currency: 'TZS' }).format(amount);
@@ -3181,11 +3633,11 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       const sDate = dateRange?.startDate || dateRange?.start;
       const eDate = dateRange?.endDate || dateRange?.end;
       const fullState = type === 'BACKUP' ? {
-          users, products, categories, sales, customers, expenses, settings, logs, returns, suppliers, purchaseOrders, returnPurchaseOrders
+          users, products, categories, sales, customers, expenses, settings, logs, returns, suppliers, purchaseOrders, returnPurchaseOrders, branchTransfers
       } : null;
 
       const success = await processEmailReport(type, settings, recipient, {
-          sales, products, expenses, returns, customers, purchaseOrders, startDate: sDate, endDate: eDate, fullState
+          sales: branchSales, products: branchProducts, expenses: branchExpenses, returns: branchReturns, customers: branchCustomers, purchaseOrders: branchPurchaseOrders, startDate: sDate, endDate: eDate, fullState
       });
       if (success) {
           logAction('EMAIL', `Sent ${type} report to ${recipient}`);
@@ -3203,7 +3655,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       const data = {
           version: '1.0', timestamp: new Date().toISOString(),
           users, products, categories, sales, customers, expenses, settings, logs, returns, 
-          exchangeCredit, suppliers, purchaseOrders, returnPurchaseOrders
+          exchangeCredit, suppliers, purchaseOrders, returnPurchaseOrders, branchTransfers
       };
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
@@ -3233,6 +3685,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           if (data.suppliers) setSuppliers(data.suppliers);
           if (data.purchaseOrders) setPurchaseOrders(data.purchaseOrders);
           if (data.returnPurchaseOrders) setReturnPurchaseOrders(data.returnPurchaseOrders);
+          if (data.branchTransfers) setBranchTransfers(data.branchTransfers);
           logAction('SYSTEM', 'Imported system data backup');
           return true;
       } catch (e) {
@@ -3261,6 +3714,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               purchaseOrders: [],
               returnPurchaseOrders: [],
               stockAdjustments: [],
+              branchTransfers: [],
               employees: [],
               payrollRecords: [],
               attendanceRecords: [],
@@ -3351,6 +3805,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           setPurchaseOrders([]);
           setReturnPurchaseOrders([]);
           setStockAdjustments([]);
+          setBranchTransfers([]);
           setExpenses([]);
           setEmployees([]);
           setPayrollRecords([]);
@@ -3548,9 +4003,30 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   // Memoize provider value so unrelated ticks (clock/modals) do not force full-tree re-renders
   const value = useMemo(() => ({
-      user, users, products, categories, units, sales, customers, customerComplaints, expenses, expenseCategories, logs, returns, suppliers, purchaseOrders, returnPurchaseOrders, settings, daysRemaining, isLicenseExpired, isLoading,
+      user,
+      users,
+      products: branchProducts,
+      categories: branchCategories,
+      units,
+      sales: branchSales,
+      customers: branchCustomers,
+      customerComplaints: branchCustomerComplaints,
+      expenses: branchExpenses,
+      expenseCategories,
+      logs: branchLogs,
+      returns: branchReturns,
+      suppliers: branchSuppliers,
+      purchaseOrders: branchPurchaseOrders,
+      returnPurchaseOrders: branchReturnPurchaseOrders,
+      settings,
+      daysRemaining,
+      isLicenseExpired,
+      isLoading,
       isOnline, pendingSyncCount, isSyncingOffline, lastSyncedAt, syncError, needsReauthToSync, syncOfflineChangesNow,
-      employees, payrollRecords, attendanceRecords, stockAdjustments,
+      employees: branchEmployees,
+      payrollRecords: branchPayrollRecords,
+      attendanceRecords: branchAttendanceRecords,
+      stockAdjustments: branchStockAdjustments,
       login, loginAcrossPartitions, logout, changeInitialPassword,
       addUser, updateUser, deleteUser, resetPassword,
       addProduct, addProductsBulk, updateProduct, deleteProduct, addStockAdjustment,
@@ -3578,13 +4054,22 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       // Multi-branch properties and actions
       branches, accessibleBranches, isBranchRestricted, activeBranch, activeBranchId,
       setActiveBranch, addBranch, updateBranch, deleteBranch, setMainBranch,
-      isBranchModalOpen, openBranchModal, closeBranchModal
+      isBranchModalOpen, openBranchModal, closeBranchModal,
+      // Cross-branch overview & transfers
+      allProducts: products,
+      allSales: sales,
+      allCategories: categories,
+      branchTransfers,
+      transferItemsBetweenBranches
   }), [
       user, users, products, categories, units, sales, customers, customerComplaints,
+      branchProducts, branchCategories, branchSales, branchCustomers, branchCustomerComplaints,
+      branchExpenses, branchLogs, branchReturns, branchSuppliers, branchPurchaseOrders,
+      branchReturnPurchaseOrders, branchEmployees, branchPayrollRecords, branchAttendanceRecords, branchStockAdjustments,
       expenses, expenseCategories, logs, returns, suppliers, purchaseOrders, returnPurchaseOrders,
       settings, daysRemaining, isLicenseExpired, isLoading,
       isOnline, pendingSyncCount, isSyncingOffline, lastSyncedAt, syncError, needsReauthToSync,
-      employees, payrollRecords, attendanceRecords, stockAdjustments, exchangeCredit, isSubscriptionModalOpen,
+      employees, payrollRecords, attendanceRecords, stockAdjustments, branchTransfers, exchangeCredit, isSubscriptionModalOpen,
       isRegisterModalOpen, isBranchModalOpen, branches, accessibleBranches, isBranchRestricted, activeBranch, activeBranchId
   ]);
 
@@ -3938,7 +4423,12 @@ export const useStore = () => {
       setMainBranch: () => {},
       isBranchModalOpen: false,
       openBranchModal: () => {},
-      closeBranchModal: () => {}
+      closeBranchModal: () => {},
+      allProducts: INITIAL_PRODUCTS,
+      allSales: INITIAL_SALES,
+      allCategories: INITIAL_CATEGORIES,
+      branchTransfers: [],
+      transferItemsBetweenBranches: async () => ({ success: false, message: 'Context not ready' })
     } as unknown as StoreContextType;
   }
   return context;

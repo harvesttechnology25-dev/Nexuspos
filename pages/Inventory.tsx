@@ -3,13 +3,14 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useStore } from '../context/StoreContext';
 import { useDebounce, processImageFileUpload } from '../utils/lazyWithRetry';
 import { Product } from '../types';
-import { Search, Plus, Edit, Trash2, ChevronDown, Package, ScanBarcode, X, Printer, Image as ImageIcon, AlertTriangle, Calendar, Truck, MapPin, Phone, AlertCircle, Filter, DollarSign, Scale, FileText, FileSpreadsheet, List, ChevronLeft, ChevronRight, TrendingUp, Check, CheckCircle2, Zap, Sparkles, Camera, Download, Upload, UtensilsCrossed, CupSoda, ChefHat } from 'lucide-react';
+import { Search, Plus, Edit, Trash2, ChevronDown, Package, ScanBarcode, X, Printer, Image as ImageIcon, AlertTriangle, Calendar, Truck, MapPin, Phone, AlertCircle, Filter, DollarSign, Scale, FileText, FileSpreadsheet, List, ChevronLeft, ChevronRight, TrendingUp, Check, CheckCircle2, Zap, Sparkles, Camera, Download, Upload, UtensilsCrossed, CupSoda, ChefHat, ArrowRightLeft } from 'lucide-react';
 import JsBarcode from 'jsbarcode';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { cleanBarcode, isBarcodeMatch, findProductByBarcode, playBarcodeBeep } from '../services/barcodeUtils';
 import { CameraBarcodeScannerModal } from '../components/CameraBarcodeScannerModal';
+import { BranchTransferModal } from '../components/BranchTransferModal';
 import {
   downloadProductTemplateXlsx,
   parseProductTemplateFile,
@@ -18,7 +19,7 @@ import {
 } from '../services/productTemplateService';
 
 const Inventory: React.FC = () => {
-  const { products, categories, units, addProduct, addProductsBulk, updateProduct, deleteProduct, formatPrice, addCategory, addUnit, settings, t, suppliers: knownSuppliers, stockAdjustments } = useStore();
+  const { products, categories, units, addProduct, addProductsBulk, updateProduct, deleteProduct, formatPrice, addCategory, addUnit, settings, t, suppliers: knownSuppliers, stockAdjustments, branches, activeBranchId } = useStore();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedProductId, setSelectedProductId] = useState<string>('all');
   const [selectedCategory, setSelectedCategory] = useState('all');
@@ -54,6 +55,8 @@ const Inventory: React.FC = () => {
   const [currentHistoryPage, setCurrentHistoryPage] = useState(1);
   
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
+  const [transferInitialProduct, setTransferInitialProduct] = useState<Product | null>(null);
   const [showRestaurantAdvanced, setShowRestaurantAdvanced] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [barcodeNotice, setBarcodeNotice] = useState<{
@@ -1457,6 +1460,19 @@ const Inventory: React.FC = () => {
                 <Camera className="w-4 h-4" />
                 <span>{isSw ? 'Scan Kamera' : 'Camera Scan'}</span>
             </button>
+            {branches.length >= 2 && (
+                <button
+                    onClick={() => {
+                        setTransferInitialProduct(null);
+                        setIsTransferModalOpen(true);
+                    }}
+                    className="ios-btn bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2.5 rounded-full font-semibold flex items-center space-x-2 shadow-lg shadow-indigo-500/20"
+                    title={isSw ? 'Hamisha bidhaa kwenda tawi jingine' : 'Transfer items to another branch'}
+                >
+                    <ArrowRightLeft className="w-4 h-4" />
+                    <span>{isSw ? 'Hamisha Tawi' : 'Transfer Branch'}</span>
+                </button>
+            )}
             <button 
                 onClick={openBulkModal}
                 className="ios-btn bg-slate-800 hover:bg-slate-700 text-white px-5 py-2.5 rounded-full font-semibold flex items-center space-x-2 shadow-lg shadow-slate-800/20"
@@ -2335,7 +2351,19 @@ const Inventory: React.FC = () => {
                                   ) : <span className="text-gray-400">-</span>}
                               </td>
                               <td className="px-3 sm:px-4 xl:px-6 py-2.5 sm:py-3.5 text-right pr-4 sm:pr-6 xl:pr-8 no-print">
-                                  <div className="flex items-center justify-end space-x-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                                  <div className="flex items-center justify-end space-x-1.5 sm:space-x-2 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                                      {branches.length >= 2 && (product.trackStock === false || product.stock > 0) && (
+                                          <button
+                                              onClick={() => {
+                                                  setTransferInitialProduct(product);
+                                                  setIsTransferModalOpen(true);
+                                              }}
+                                              className="p-2 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 rounded-full transition-colors"
+                                              title={isSw ? 'Hamisha kwenda tawi jingine' : 'Transfer to another branch'}
+                                          >
+                                              <ArrowRightLeft className="w-4 h-4" />
+                                          </button>
+                                      )}
                                       <button onClick={() => { setBarcodeProduct(product); setBarcodeFormat('CODE128'); }} className="p-2 hover:bg-gray-100 dark:hover:bg-slate-700 text-gray-600 dark:text-gray-300 rounded-full transition-colors" title="View Barcode"><ScanBarcode className="w-4 h-4" /></button>
                                       <button onClick={() => {
                                           if (product.isService) {
@@ -4583,6 +4611,17 @@ const Inventory: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Cross-Branch Item Transfer Modal */}
+      <BranchTransferModal
+        isOpen={isTransferModalOpen}
+        onClose={() => {
+          setIsTransferModalOpen(false);
+          setTransferInitialProduct(null);
+        }}
+        initialFromBranchId={activeBranchId}
+        initialProduct={transferInitialProduct}
+      />
     </div>
   );
 };

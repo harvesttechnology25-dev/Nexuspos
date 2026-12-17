@@ -601,6 +601,12 @@ export function sanitizeStoreForBusinessType(storeData: any, targetType: Busines
         .map((sa: any) => ({ ...sa, businessType: targetType }))
     : [];
 
+  const cleanBranchTransfers = Array.isArray(storeData.branchTransfers)
+    ? storeData.branchTransfers
+        .filter((bt: any) => bt && (!bt.businessType || bt.businessType === targetType))
+        .map((bt: any) => ({ ...bt, businessType: targetType }))
+    : [];
+
   return {
     ...storeData,
     products: cleanProducts,
@@ -611,6 +617,7 @@ export function sanitizeStoreForBusinessType(storeData: any, targetType: Busines
     returns: cleanReturns,
     purchaseOrders: cleanPurchaseOrders,
     stockAdjustments: cleanStockAdjustments,
+    branchTransfers: cleanBranchTransfers,
     settings: {
       ...(storeData.settings || {}),
       businessType: targetType

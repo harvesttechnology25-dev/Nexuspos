@@ -27,7 +27,7 @@ export const BranchModal: React.FC<BranchModalProps> = ({
     deleteBranch, 
     setMainBranch,
     settings,
-    sales,
+    allSales,
     showConfirm
   } = useStore();
 
@@ -198,7 +198,7 @@ export const BranchModal: React.FC<BranchModalProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 max-h-[60vh] overflow-y-auto pr-1">
                 {branches.map((branch) => {
                   const isActive = activeBranchId === branch.id;
-                  const branchSales = sales.filter(s => s.branchId === branch.id || (!s.branchId && branch.isMain));
+                  const branchSales = allSales.filter(s => s.branchId === branch.id || (!s.branchId && branch.isMain));
                   const totalRevenue = branchSales.reduce((sum, s) => sum + (s.totalAmount || 0), 0);
 
                   return (

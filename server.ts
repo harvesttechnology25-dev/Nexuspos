@@ -998,6 +998,11 @@ async function startServer() {
           .map((e: any) => ({ ...e, businessType: bType, tenantId: safeTenant }))
       : [];
 
+    const branchTransfers = Array.isArray(data.branchTransfers)
+      ? data.branchTransfers.filter((bt: any) => bt && (!bt.businessType || bt.businessType === bType))
+          .map((bt: any) => ({ ...bt, businessType: bType, tenantId: safeTenant }))
+      : [];
+
     return {
       ...data,
       products,
@@ -1005,6 +1010,7 @@ async function startServer() {
       sales,
       customers,
       expenses,
+      branchTransfers,
       settings: {
         ...(data.settings || {}),
         businessType: bType,
@@ -3995,6 +4001,7 @@ async function startServer() {
         attendanceRecords: mergeEntityArrays(serverStore?.attendanceRecords, incomingData.attendanceRecords, deletedIds.attendanceRecords),
         customerComplaints: mergeEntityArrays(serverStore?.customerComplaints, incomingData.customerComplaints, deletedIds.customerComplaints, "dateTime"),
         stockAdjustments: mergeEntityArrays(serverStore?.stockAdjustments, incomingData.stockAdjustments, deletedIds.stockAdjustments, "date"),
+        branchTransfers: mergeEntityArrays(serverStore?.branchTransfers, incomingData.branchTransfers, deletedIds.branchTransfers, "date"),
         logs: mergeEntityArrays(serverStore?.logs, incomingData.logs, deletedIds.logs, "timestamp").slice(0, 1000),
         settings: mergedSettings,
       };
@@ -4044,6 +4051,384 @@ async function startServer() {
     } catch (error: any) {
       console.error("Error merging offline store sync:", error);
       res.status(500).json({ error: "Imeshindwa kusawazisha data za offline kwenda server." });
+    }
+  });
+
+  // Atomic, server-verified cross-branch item/stock transfer endpoint
+  app.post("/api/branches/transfer", apiWriteLimiter, async (req, res) => {
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    const tenantId = resolveAuthorizedTenantId(req, res, undefined, { allowUnauthDefault: false });
+    if (!tenantId) return;
+    const bType = validateBusinessType(req.query.bType || req.body?.bType, "RETAIL");
+    const sourceClientId = typeof req.headers["x-client-id"] === "string" ? req.headers["x-client-id"] : undefined;
+    res.setHeader("Content-Type", "application/json");
+
+    try {
+      const { fromBranchId, toBranchId, items, notes, transferId, transferNumber } = req.body || {};
+      if (typeof fromBranchId !== "string" || typeof toBranchId !== "string" || !fromBranchId.trim() || !toBranchId.trim()) {
+        return res.status(400).json({ error: "fromBranchId and toBranchId are required." });
+      }
+      if (fromBranchId === toBranchId) {
+        return res.status(400).json({ error: "Source and destination branches must be different." });
+      }
+      if (!Array.isArray(items) || items.length === 0 || items.length > 200) {
+        return res.status(400).json({ error: "Provide between 1 and 200 valid items to transfer." });
+      }
+
+      const existingStore = await loadAuthoritativePartitionStoreForWrite(bType, tenantId);
+      if (!existingStore || typeof existingStore !== "object") {
+        return res.status(404).json({ error: "Store data not found for this business partition." });
+      }
+
+      const storeUsers: any[] = Array.isArray(existingStore.users) ? existingStore.users : [];
+      const callerRecord = storeUsers.find(
+        (u: any) =>
+          (authUser.userId && u?.id === authUser.userId) ||
+          (authUser.username && String(u?.username || "").toLowerCase().trim() === String(authUser.username).toLowerCase().trim())
+      );
+
+      if (!isVendorSession(authUser)) {
+        const role = String(callerRecord?.role || authUser.role || "").toUpperCase();
+        const perms: string[] = Array.isArray(callerRecord?.permissions) ? callerRecord.permissions : [];
+        if (role !== "ADMIN" && !perms.includes("manage_inventory") && !perms.includes("manage_settings")) {
+          return res.status(403).json({ error: "You do not have permission to transfer stock between branches." });
+        }
+        const explicitBranchIds: string[] =
+          Array.isArray(callerRecord?.allowedBranchIds) && callerRecord.allowedBranchIds.length > 0
+            ? callerRecord.allowedBranchIds
+            : callerRecord?.branchId
+            ? [callerRecord.branchId]
+            : [];
+        if (explicitBranchIds.length > 0 && !explicitBranchIds.includes(fromBranchId)) {
+          return res.status(403).json({ error: "You do not have access to transfer stock from this branch." });
+        }
+      }
+
+      const storeBranches: any[] =
+        Array.isArray(existingStore.settings?.branches) && existingStore.settings.branches.length > 0
+          ? existingStore.settings.branches
+          : [{ id: "branch_main", name: existingStore.settings?.storeName || "Tawi Kuu", code: "BR-01", isMain: true, status: "ACTIVE" }];
+
+      const fromBranch = storeBranches.find((b: any) => b?.id === fromBranchId);
+      const toBranch = storeBranches.find((b: any) => b?.id === toBranchId);
+      if (!fromBranch || !toBranch) {
+        return res.status(404).json({ error: "Source or destination branch does not exist." });
+      }
+
+      const mainBranch = storeBranches.find((b: any) => b?.isMain) || storeBranches[0];
+      const mainBranchId = mainBranch?.id || "branch_main";
+      const belongsToBranchServer = (itemBranchId: any, targetId: string) =>
+        itemBranchId ? itemBranchId === targetId : targetId === mainBranchId;
+
+      const existingTransfers: any[] = Array.isArray(existingStore.branchTransfers) ? [...existingStore.branchTransfers] : [];
+      const cleanTransferId = typeof transferId === "string" && transferId.trim()
+        ? transferId.trim().slice(0, 80)
+        : `trf_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`;
+
+      // Idempotency: if this transferId was already committed, return success cleanly without double-deducting
+      const duplicateTransfer = existingTransfers.find((t: any) => t?.id === cleanTransferId);
+      if (duplicateTransfer) {
+        const sanitizedExisting = sanitizeServerStore(existingStore, bType, tenantId);
+        return res.json({ success: true, duplicate: true, transfer: duplicateTransfer, store: sanitizedExisting });
+      }
+
+      // Aggregate and validate requested items
+      const aggregated = new Map<string, number>();
+      for (const rawItem of items) {
+        const pid = typeof rawItem?.productId === "string" ? rawItem.productId.trim() : "";
+        const qty = Number(rawItem?.quantity);
+        if (!pid || !Number.isFinite(qty) || qty <= 0 || qty > 1_000_000) {
+          return res.status(400).json({ error: "Each transfer item must have a valid productId and positive quantity." });
+        }
+        aggregated.set(pid, (aggregated.get(pid) || 0) + qty);
+      }
+
+      const nextProducts: any[] = Array.isArray(existingStore.products)
+        ? existingStore.products.map((p: any) =>
+            p && !p.branchId ? { ...p, branchId: mainBranchId, branchName: mainBranch?.name || "Tawi Kuu" } : { ...p }
+          )
+        : [];
+      const nextCategories: any[] = Array.isArray(existingStore.categories)
+        ? existingStore.categories.map((c: any) => (c && !c.branchId ? { ...c, branchId: mainBranchId } : { ...c }))
+        : [];
+      const nextAdjustments: any[] = Array.isArray(existingStore.stockAdjustments) ? [...existingStore.stockAdjustments] : [];
+      const nextLogs: any[] = Array.isArray(existingStore.logs) ? [...existingStore.logs] : [];
+
+      // Validate all items exist in source branch and have sufficient stock BEFORE mutating
+      const validated: Array<{ idx: number; product: any; quantity: number }> = [];
+      for (const [productId, quantity] of aggregated.entries()) {
+        const idx = nextProducts.findIndex((p: any) => p?.id === productId && belongsToBranchServer(p?.branchId, fromBranchId));
+        if (idx === -1) {
+          return res.status(400).json({ error: `Product ${productId} was not found in source branch "${fromBranch.name}".` });
+        }
+        const prod = nextProducts[idx];
+        if (prod.trackStock !== false && quantity > Number(prod.stock || 0)) {
+          return res.status(400).json({
+            error: `Insufficient stock for "${prod.name}" in "${fromBranch.name}" (available: ${prod.stock}, requested: ${quantity}).`,
+          });
+        }
+        validated.push({ idx, product: prod, quantity });
+      }
+
+      const nowIso = new Date().toISOString();
+      const safeTransferNumber =
+        typeof transferNumber === "string" && transferNumber.trim()
+          ? transferNumber.trim().slice(0, 40)
+          : `TRF-${nowIso.slice(0, 10).replace(/-/g, "")}-${Math.floor(1000 + Math.random() * 9000)}`;
+      const safeNotes = typeof notes === "string" ? notes.trim().slice(0, 500) : "";
+      const actorName = String(callerRecord?.name || authUser?.username || "Admin");
+      const actorId = String(callerRecord?.id || authUser?.userId || "system");
+      const transferItems: any[] = [];
+
+      for (const { idx, product: srcProd, quantity } of validated) {
+        const prevSrcStock = Number(srcProd.stock || 0);
+        let updatedBatches = Array.isArray(srcProd.batches) ? srcProd.batches.map((b: any) => ({ ...b })) : [];
+        if (srcProd.trackStock !== false && updatedBatches.length > 0) {
+          let rem = quantity;
+          updatedBatches.sort((a: any, b: any) => {
+            const da = a?.expiryDate ? new Date(a.expiryDate).getTime() : Infinity;
+            const db = b?.expiryDate ? new Date(b.expiryDate).getTime() : Infinity;
+            return da - db;
+          });
+          updatedBatches = updatedBatches.map((batch: any) => {
+            if (rem <= 0) return batch;
+            const d = Math.min(Number(batch.stock || 0), rem);
+            rem -= d;
+            return { ...batch, stock: Number(batch.stock || 0) - d };
+          });
+        }
+        const newSrcStock = srcProd.trackStock === false ? prevSrcStock : Math.max(0, prevSrcStock - quantity);
+        nextProducts[idx] = {
+          ...srcProd,
+          stock: newSrcStock,
+          batches: updatedBatches.length > 0 ? updatedBatches : undefined,
+          branchId: fromBranchId,
+          branchName: fromBranch.name,
+        };
+
+        nextAdjustments.unshift({
+          id: `ADJ-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+          productId: srcProd.id,
+          productName: srcProd.name,
+          sku: srcProd.sku || "",
+          type: "CUSTOM",
+          customReason: `Transfer Out to ${toBranch.name}`,
+          direction: "DECREASE",
+          quantity,
+          previousStock: prevSrcStock,
+          newStock: newSrcStock,
+          date: nowIso,
+          adjustedBy: actorName,
+          notes: `${safeTransferNumber}${safeNotes ? ` - ${safeNotes}` : ""}`,
+          costImpact: quantity * Number(srcProd.buyingPrice || 0),
+          branchId: fromBranchId,
+          branchName: fromBranch.name,
+          businessType: bType,
+        });
+
+        // Match or create category in destination branch
+        const sourceCat = nextCategories.find((c: any) => c?.id === srcProd.categoryId);
+        let destCategoryId = srcProd.categoryId;
+        if (sourceCat) {
+          const existingDestCat = nextCategories.find(
+            (c: any) =>
+              belongsToBranchServer(c?.branchId, toBranchId) &&
+              String(c?.name || "").trim().toLowerCase() === String(sourceCat.name || "").trim().toLowerCase()
+          );
+          if (existingDestCat) {
+            destCategoryId = existingDestCat.id;
+          } else {
+            const createdCat = {
+              id: `cat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              name: sourceCat.name,
+              businessType: bType,
+              tenantId,
+              branchId: toBranchId,
+              branchName: toBranch.name,
+            };
+            nextCategories.push(createdCat);
+            destCategoryId = createdCat.id;
+          }
+        }
+
+        // Match or create product in destination branch
+        const normSku = String(srcProd.sku || "").trim().toLowerCase();
+        const normName = String(srcProd.name || "").trim().toLowerCase();
+        const destIdx = nextProducts.findIndex(
+          (p: any) =>
+            belongsToBranchServer(p?.branchId, toBranchId) &&
+            ((normSku && String(p?.sku || "").trim().toLowerCase() === normSku) ||
+              String(p?.name || "").trim().toLowerCase() === normName)
+        );
+
+        let destinationProductId: string;
+        let prevDestStock = 0;
+        let newDestStock = quantity;
+
+        if (destIdx >= 0) {
+          const destProd = nextProducts[destIdx];
+          destinationProductId = destProd.id;
+          prevDestStock = Number(destProd.stock || 0);
+          newDestStock = destProd.trackStock === false ? prevDestStock : prevDestStock + quantity;
+          nextProducts[destIdx] = {
+            ...destProd,
+            stock: newDestStock,
+            branchId: toBranchId,
+            branchName: toBranch.name,
+          };
+        } else {
+          destinationProductId = `prod_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          const cloned = {
+            ...srcProd,
+            id: destinationProductId,
+            categoryId: destCategoryId,
+            stock: srcProd.trackStock === false ? Number(srcProd.stock || 0) : quantity,
+            openBalance: srcProd.trackStock === false ? Number(srcProd.openBalance || 0) : quantity,
+            batches: undefined,
+            businessType: bType,
+            tenantId,
+            branchId: toBranchId,
+            branchName: toBranch.name,
+          };
+          nextProducts.push(cloned);
+          prevDestStock = 0;
+          newDestStock = cloned.stock;
+        }
+
+        nextAdjustments.unshift({
+          id: `ADJ-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+          productId: destinationProductId,
+          productName: srcProd.name,
+          sku: srcProd.sku || "",
+          type: "CUSTOM",
+          customReason: `Transfer In from ${fromBranch.name}`,
+          direction: "INCREASE",
+          quantity,
+          previousStock: prevDestStock,
+          newStock: newDestStock,
+          date: nowIso,
+          adjustedBy: actorName,
+          notes: `${safeTransferNumber}${safeNotes ? ` - ${safeNotes}` : ""}`,
+          costImpact: quantity * Number(srcProd.buyingPrice || 0),
+          branchId: toBranchId,
+          branchName: toBranch.name,
+          businessType: bType,
+        });
+
+        transferItems.push({
+          sourceProductId: srcProd.id,
+          destinationProductId,
+          productName: srcProd.name,
+          sku: srcProd.sku || "",
+          unit: srcProd.unit,
+          quantity,
+          buyingPrice: Number(srcProd.buyingPrice || 0),
+          sellingPrice: Number(srcProd.price || 0),
+        });
+      }
+
+      const totalQuantity = transferItems.reduce((sum, it) => sum + Number(it.quantity || 0), 0);
+      const totalValue = transferItems.reduce(
+        (sum, it) => sum + Number(it.quantity || 0) * Number(it.buyingPrice || it.sellingPrice || 0),
+        0
+      );
+
+      const transferRecord = {
+        id: cleanTransferId,
+        transferNumber: safeTransferNumber,
+        fromBranchId,
+        fromBranchName: fromBranch.name,
+        toBranchId,
+        toBranchName: toBranch.name,
+        items: transferItems,
+        totalItemsCount: transferItems.length,
+        totalQuantity,
+        totalValue,
+        notes: safeNotes || undefined,
+        status: "COMPLETED",
+        transferredBy: actorName,
+        transferredById: actorId,
+        date: nowIso,
+        businessType: bType,
+        tenantId,
+      };
+
+      existingTransfers.unshift(transferRecord);
+
+      nextLogs.unshift(
+        {
+          id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: nowIso,
+          userId: actorId,
+          userName: actorName,
+          type: "INVENTORY",
+          description: `Transfer ${safeTransferNumber}: Received ${transferItems.length} item(s) (${totalQuantity} units) from ${fromBranch.name}`,
+          branchId: toBranchId,
+          branchName: toBranch.name,
+        },
+        {
+          id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: nowIso,
+          userId: actorId,
+          userName: actorName,
+          type: "INVENTORY",
+          description: `Transfer ${safeTransferNumber}: Sent ${transferItems.length} item(s) (${totalQuantity} units) to ${toBranch.name}`,
+          branchId: fromBranchId,
+          branchName: fromBranch.name,
+        }
+      );
+
+      const updatedRaw = {
+        ...existingStore,
+        products: nextProducts,
+        categories: nextCategories,
+        stockAdjustments: nextAdjustments,
+        branchTransfers: existingTransfers,
+        logs: nextLogs.slice(0, 1000),
+      };
+
+      const sanitized = sanitizeServerStore(updatedRaw, bType, tenantId);
+      const cacheEntry = storeCache.set(`store:${tenantId}:${bType}`, sanitized, 30000);
+      dbStatusCache.clear();
+
+      await Promise.all([
+        writePartitionFileAtomic(bType, tenantId, sanitized),
+        isMySQLConnected() ? saveStoreSnapshotToMySQL(sanitized, bType, tenantId) : Promise.resolve(false),
+      ]);
+
+      if (isMySQLConnected()) {
+        backgroundQueue.enqueue({
+          name: `mysql_relational_sync_${tenantId}_${bType}`,
+          dedupeKey: `mysql_relational_sync_${tenantId}_${bType}`,
+          maxRetries: 2,
+          handler: async () => {
+            await syncRelationalTablesOnly(sanitized, bType, tenantId);
+            dbStatusCache.clear();
+            return { tenantId, businessType: bType, syncedAt: new Date().toISOString() };
+          },
+        });
+      }
+
+      res.setHeader("ETag", cacheEntry.etag);
+      res.json({
+        success: true,
+        transfer: transferRecord,
+        etag: cacheEntry.etag,
+        store: sanitized,
+      });
+
+      broadcastUpdate({
+        type: "store_updated",
+        subType: "branch_transfer",
+        tenantId,
+        businessType: bType,
+        sourceClientId,
+        etag: cacheEntry.etag,
+      });
+    } catch (error: any) {
+      console.error("Error transferring items between branches:", error);
+      res.status(500).json({ error: "Imeshindwa kuhamisha bidhaa kati ya matawi." });
     }
   });
 

@@ -9,7 +9,7 @@ import { AttendanceRecord, SubscriptionPlan } from './types';
 import LowStockPopup from './components/LowStockPopup';
 import LicenseGate from './components/LicenseGate';
 import ErrorBoundary from './components/ErrorBoundary';
-import { Menu } from 'lucide-react';
+import { Menu, MapPin, ChevronDown, Check, Plus, LogOut } from 'lucide-react';
 import { Header } from './components/Header';
 import { HeaderAnnouncementMarquee } from './components/HeaderAnnouncementMarquee';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -49,7 +49,8 @@ import { SubscriptionPaymentModal } from './components/SubscriptionPaymentModal'
 const AppContent: React.FC = () => {
   const { 
     user, logout, settings, showAlert, isLoading, attendanceRecords, addAttendanceRecord,
-    isBranchModalOpen, closeBranchModal,
+    accessibleBranches, isBranchRestricted, activeBranch, activeBranchId, setActiveBranch,
+    isBranchModalOpen, openBranchModal, closeBranchModal,
     isSubscriptionModalOpen, openSubscriptionModal, closeSubscriptionModal
   } = useStore();
   const [pendingSubscriptionPlan, setPendingSubscriptionPlan] = useState<SubscriptionPlan | undefined>(undefined);
@@ -87,7 +88,24 @@ const AppContent: React.FC = () => {
   const [loginInitialMode, setLoginInitialMode] = useState<'LOGIN' | 'REGISTER'>('LOGIN');
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isMobileOpen, setIsMobileOpen] = useState(false);
+  const [isMobileBranchDropdownOpen, setIsMobileBranchDropdownOpen] = useState(false);
+  const mobileBranchDropdownRef = useRef<HTMLDivElement>(null);
   const [dismissedSignIn, setDismissedSignIn] = useState(false);
+
+  useEffect(() => {
+    if (!isMobileBranchDropdownOpen) return;
+    const handleOutside = (event: MouseEvent | TouchEvent) => {
+      if (mobileBranchDropdownRef.current && !mobileBranchDropdownRef.current.contains(event.target as Node)) {
+        setIsMobileBranchDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+    };
+  }, [isMobileBranchDropdownOpen]);
 
   // Dynamic Screen Scaling & Auto-Fit Engine (Calibrated to 15.6" Reference Screen)
   useEffect(() => {
@@ -430,29 +448,146 @@ const AppContent: React.FC = () => {
     <LicenseGate>
       <div className="min-h-screen bg-[#F5F5F7] dark:bg-slate-950 transition-colors duration-300 relative">
         <LowStockPopup />
-        <div className="lg:hidden fixed top-0 left-0 right-0 h-16 bg-[#0F172A] dark:bg-black z-40 flex items-center px-4 justify-between shadow-md">
-            <div className="flex items-center space-x-3">
-                <button onClick={() => setIsMobileOpen(true)} className="text-white p-1 hover:bg-white/10 rounded-lg transition-colors"><Menu className="w-6 h-6" /></button>
-                <span className="text-white font-bold text-lg tracking-tight">
+        <div className="lg:hidden fixed top-0 left-0 right-0 h-16 bg-[#0F172A] dark:bg-black z-40 flex items-center px-2.5 sm:px-4 justify-between gap-2 shadow-md">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+                <button
+                  onClick={() => {
+                    setIsMobileBranchDropdownOpen(false);
+                    setIsMobileOpen(true);
+                  }}
+                  className="text-white p-1.5 hover:bg-white/10 rounded-lg transition-colors shrink-0"
+                  aria-label="Open menu"
+                >
+                  <Menu className="w-6 h-6" />
+                </button>
+                <span className="text-white font-bold text-sm sm:text-base tracking-tight truncate">
                   {isVendorAccount ? 'NEXUS POS' : (user?.businessName || settings.storeName || 'Nexus POS')}
                 </span>
             </div>
-            <div className="flex items-center space-x-2">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                {/* Mobile Branch Switcher Pill & Dropdown */}
+                {!isVendorAccount && (
+                  <div className="relative" ref={mobileBranchDropdownRef}>
+                    {(() => {
+                      const isSw = settings?.language === 'sw';
+                      const displayBranchName = !activeBranch?.name
+                        ? (isSw ? 'Tawi Kuu' : 'Main Branch')
+                        : (!isSw && activeBranch.name === 'Tawi Kuu (Headquarters)' ? 'Main Branch' : activeBranch.name);
+                      return isBranchRestricted && accessibleBranches.length <= 1 ? (
+                        <div
+                          className="flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-full text-[11px] font-bold border border-teal-400/40 bg-teal-500/20 text-teal-200"
+                          title={isSw ? 'Tawi ulilopangiwa kufanyia kazi' : 'Your assigned working branch'}
+                        >
+                          <MapPin className="w-3 h-3 text-teal-300 shrink-0" />
+                          <span className="max-w-[76px] sm:max-w-[130px] truncate">{displayBranchName}</span>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setIsMobileBranchDropdownOpen(prev => !prev)}
+                            className="flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-full text-[11px] font-bold border border-teal-400/40 bg-teal-500/20 hover:bg-teal-500/30 text-teal-100 transition-colors"
+                            title={isSw ? 'Badilisha au simamia matawi ya biashara' : 'Switch or manage business branches'}
+                          >
+                            <MapPin className="w-3 h-3 text-teal-300 shrink-0" />
+                            <span className="max-w-[76px] sm:max-w-[130px] truncate">{displayBranchName}</span>
+                            <ChevronDown className={`w-3 h-3 text-teal-300 shrink-0 transition-transform ${isMobileBranchDropdownOpen ? 'rotate-180' : ''}`} />
+                          </button>
+
+                          {isMobileBranchDropdownOpen && (
+                            <div className="fixed right-3 left-3 sm:left-auto sm:w-72 top-[68px] bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-gray-200 dark:border-slate-800 p-2 z-50 animate-in fade-in zoom-in-95 font-sans">
+                              <div className="px-3 py-2 border-b border-gray-100 dark:border-slate-800">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 block">
+                                  {isSw ? 'Matawi ya Biashara' : 'Business Branches'}
+                                </span>
+                                <span className="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                                  {isSw ? 'Chagua tawi linalotumika sasa:' : 'Select active branch:'}
+                                </span>
+                              </div>
+                              <div className="max-h-60 overflow-y-auto py-1 space-y-1">
+                                {accessibleBranches.map((b) => {
+                                  const isCurrent = b.id === activeBranchId;
+                                  const itemBranchName = !isSw && b.name === 'Tawi Kuu (Headquarters)' ? 'Main Branch (Headquarters)' : b.name;
+                                  return (
+                                    <button
+                                      key={b.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setActiveBranch(b.id);
+                                        setIsMobileBranchDropdownOpen(false);
+                                      }}
+                                      className={`w-full text-left px-3 py-2.5 rounded-xl text-xs flex items-center justify-between transition-all ${
+                                        isCurrent
+                                          ? 'bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 font-bold border border-teal-200/60 dark:border-teal-800/60'
+                                          : 'hover:bg-gray-50 dark:hover:bg-slate-800 text-gray-700 dark:text-gray-300'
+                                      }`}
+                                    >
+                                      <div className="min-w-0 pr-2">
+                                        <div className="flex items-center gap-1.5">
+                                          <span className="truncate">{itemBranchName}</span>
+                                          {b.isMain && (
+                                            <span className="text-[9px] bg-amber-500/20 text-amber-600 dark:text-amber-400 px-1.5 py-0.5 rounded font-bold shrink-0">
+                                              HQ
+                                            </span>
+                                          )}
+                                        </div>
+                                        <span className="text-[10px] text-gray-400 block truncate">{b.address || b.code}</span>
+                                      </div>
+                                      {isCurrent && <Check className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              {!isBranchRestricted && (user?.role === 'ADMIN' || user?.permissions?.includes('manage_settings')) && (
+                                <div className="pt-2 border-t border-gray-100 dark:border-slate-800">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setIsMobileBranchDropdownOpen(false);
+                                      openBranchModal();
+                                    }}
+                                    className="w-full py-2.5 px-3 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-xs"
+                                  >
+                                    <Plus className="w-3.5 h-3.5" />
+                                    <span>{isSw ? 'Tengeneza Tawi Jipya' : 'Create New Branch'}</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </div>
+                )}
                 <PWAInstallButton language={settings?.language || 'sw'} variant="mobile-header" />
                 <button
                     onClick={() => {
                       setViewMode('LANDING');
                       try { sessionStorage.setItem('nexus_view_mode', 'LANDING'); } catch {}
                     }}
-                    className="text-xs bg-blue-600/80 hover:bg-blue-600 text-white font-bold px-2.5 py-1 rounded-lg transition-colors"
+                    className="text-[11px] sm:text-xs bg-blue-600/80 hover:bg-blue-600 text-white font-bold px-2 sm:px-2.5 py-1 rounded-lg transition-colors shrink-0"
                 >
                     {settings?.language === 'sw' ? 'Tovuti' : 'Home'}
                 </button>
                 {user.profileImage ? (
-                    <img src={user.profileImage} alt={user.name} className="w-8 h-8 rounded-full object-cover border border-blue-500 shadow-sm" />
+                    <img src={user.profileImage} alt={user.name} className="w-8 h-8 rounded-full object-cover border border-blue-500 shadow-sm shrink-0" />
                 ) : (
-                    <div className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center text-white font-bold text-xs shadow-sm">{user.name.charAt(0).toUpperCase()}</div>
+                    <div className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center text-white font-bold text-xs shadow-sm shrink-0">{user.name.charAt(0).toUpperCase()}</div>
                 )}
+                <button
+                    type="button"
+                    onClick={() => {
+                      setIsMobileBranchDropdownOpen(false);
+                      logout();
+                    }}
+                    className="flex items-center gap-1 bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 border border-rose-400/40 px-2 py-1.5 rounded-lg text-[11px] font-bold transition-colors shrink-0"
+                    title={settings?.language === 'sw' ? 'Ondoka (Logout)' : 'Logout'}
+                    aria-label={settings?.language === 'sw' ? 'Ondoka' : 'Logout'}
+                >
+                    <LogOut className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline">{settings?.language === 'sw' ? 'Ondoka' : 'Logout'}</span>
+                </button>
             </div>
         </div>
         {isMobileOpen && <div className="fixed inset-0 bg-black/50 z-40 lg:hidden backdrop-blur-sm transition-opacity" onClick={() => setIsMobileOpen(false)} />}

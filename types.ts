@@ -335,6 +335,8 @@ export interface Category {
   name: string;
   businessType?: BusinessType;
   tenantId?: string;
+  branchId?: string;
+  branchName?: string;
 }
 
 export interface UnitOption {
@@ -437,6 +439,8 @@ export interface Customer {
     lastOfferDate?: string;
     lastCongratsSaleId?: string;
   };
+  branchId?: string;
+  branchName?: string;
 }
 
 export interface SaleItem {
@@ -538,6 +542,8 @@ export interface LogEntry {
   userName: string;
   type: LogType;
   description: string;
+  branchId?: string;
+  branchName?: string;
 }
 
 export type ReturnReason = string;
@@ -560,6 +566,8 @@ export interface Return {
   action: ReturnAction;
   processedBy: string;
   notes?: string;
+  branchId?: string;
+  branchName?: string;
 }
 
 // --- NEW MODULES ---
@@ -573,6 +581,8 @@ export interface Supplier {
   address: string;
   website?: string;
   notes?: string;
+  branchId?: string;
+  branchName?: string;
 }
 
 export type POStatus = 'DRAFT' | 'ORDERED' | 'RECEIVED' | 'CANCELLED';
@@ -598,6 +608,8 @@ export interface PurchaseOrder {
   notes?: string;
   createdBy: string;
   originalTotalCost?: number; // Store the total before returns/deductions
+  branchId?: string;
+  branchName?: string;
 }
 
 export interface ReturnPurchaseOrderItem {
@@ -621,6 +633,8 @@ export interface ReturnPurchaseOrder {
   processedBy: string;
   notes?: string;
   status: POReturnStatus;
+  branchId?: string;
+  branchName?: string;
 }
 
 export interface Employee {
@@ -637,6 +651,8 @@ export interface Employee {
   bankName: string;
   salary: number;
   joinedDate: string;
+  branchId?: string;
+  branchName?: string;
 }
 
 export interface PayrollRecord {
@@ -648,6 +664,8 @@ export interface PayrollRecord {
   status: 'PAID' | 'UNPAID';
   paymentDate?: string;
   paymentMethod?: string;
+  branchId?: string;
+  branchName?: string;
 }
 
 export interface AttendanceRecord {
@@ -658,6 +676,8 @@ export interface AttendanceRecord {
   signInTime: string; // ISO timestamp or localized time
   signOutTime?: string; // ISO timestamp or localized time
   status: 'PRESENT' | 'ABSENT';
+  branchId?: string;
+  branchName?: string;
 }
 
 export type StockAdjustmentType = 'EXPIRED' | 'BROKEN' | 'LOST' | 'RETURNED' | 'CUSTOM';
@@ -677,6 +697,8 @@ export interface StockAdjustment {
   adjustedBy: string; // User Name
   notes?: string;
   costImpact: number;
+  branchId?: string;
+  branchName?: string;
 }
 
 export interface StoredImage {
@@ -722,6 +744,37 @@ export interface CustomerComplaint {
   resolvedAt?: string;
   resolvedBy?: string;
   createdAt: string;
+  branchId?: string;
+  branchName?: string;
 }
 
+export interface BranchTransferItem {
+  sourceProductId: string;
+  destinationProductId?: string;
+  productName: string;
+  sku: string;
+  unit?: string;
+  quantity: number;
+  buyingPrice: number;
+  sellingPrice: number;
+}
 
+export interface BranchTransfer {
+  id: string;
+  transferNumber: string;
+  fromBranchId: string;
+  fromBranchName: string;
+  toBranchId: string;
+  toBranchName: string;
+  items: BranchTransferItem[];
+  totalItemsCount: number;
+  totalQuantity: number;
+  totalValue: number;
+  notes?: string;
+  status: 'COMPLETED';
+  transferredBy: string;
+  transferredById?: string;
+  date: string;
+  businessType?: BusinessType;
+  tenantId?: string;
+}
