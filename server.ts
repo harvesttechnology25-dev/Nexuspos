@@ -60,7 +60,10 @@ import {
   insertVisitorLogToMySQL,
   queryVisitorLogsFromMySQL,
   updateBusinessOwnerPasswordInMySQL,
-  deleteBusinessOwnerUserFromMySQL
+  deleteBusinessOwnerUserFromMySQL,
+  listAllMySQLStorePartitions,
+  generateFullSystemSQLDump,
+  parseFullSystemSQLDump
 } from "./server/mysql.ts";
 import {
   MemoryCache,
@@ -460,6 +463,136 @@ async function startServer() {
       } catch {}
     }
     return entries;
+  }
+
+  let cleanupLeakedDefaultPromise: Promise<void> | null = null;
+
+  async function cleanupLeakedTenantUsersFromDefault(): Promise<void> {
+    if (cleanupLeakedDefaultPromise) return cleanupLeakedDefaultPromise;
+    cleanupLeakedDefaultPromise = (async () => {
+      try {
+        const allPartitions = await listAllTenantPartitions();
+        const nonDefaultPartitions = allPartitions.filter((p) => p.tenantId !== DEFAULT_TENANT_ID);
+        if (nonDefaultPartitions.length === 0) return;
+
+        const SYSTEM_RESERVED_IDS = new Set(["1", "2", "3", "admin", "vendor"]);
+        const realTenantUserIds = new Set<string>();
+        const realTenantUserKeys = new Set<string>();
+        const realTenantStoreNames = new Set<string>();
+
+        for (const part of nonDefaultPartitions) {
+          try {
+            const store = await loadCachedPartitionStore(part.businessType, part.tenantId);
+            if (!store || typeof store !== "object") continue;
+            const sName = String(store?.settings?.storeName || "").trim().toLowerCase();
+            if (sName && sName !== "nexus pos" && sName !== "nexus retail pos") {
+              realTenantStoreNames.add(sName);
+            }
+            const usersList: any[] = Array.isArray(store.users) ? store.users : [];
+            for (const u of usersList) {
+              if (!u || typeof u !== "object") continue;
+              const roleUpper = String(u.role || "").toUpperCase();
+              const uname = String(u.username || "").toLowerCase().trim();
+              if (roleUpper === "VENDOR" || uname === "vendor") continue;
+              const uid = String(u.id || "").trim();
+              if (uid && !SYSTEM_RESERVED_IDS.has(uid)) {
+                realTenantUserIds.add(uid);
+              }
+              const uBiz = String(u.businessName || store?.settings?.storeName || "").trim().toLowerCase();
+              if (uname && uBiz && uBiz !== "nexus pos") {
+                realTenantUserKeys.add(`${uname}::${uBiz}`);
+              }
+            }
+          } catch {}
+        }
+
+        if (realTenantUserIds.size === 0 && realTenantUserKeys.size === 0) return;
+
+        const defaultPartitions = allPartitions.filter((p) => p.tenantId === DEFAULT_TENANT_ID);
+        for (const defPart of defaultPartitions) {
+          try {
+            const defStore = await loadAuthoritativePartitionStoreForWrite(defPart.businessType, DEFAULT_TENANT_ID);
+            if (!defStore || typeof defStore !== "object") continue;
+            const defUsers: any[] = Array.isArray(defStore.users) ? defStore.users : [];
+            const defStoreName = String(defStore?.settings?.storeName || "").trim().toLowerCase();
+
+            const removedIds: string[] = [];
+            const cleanedUsers = defUsers.filter((u: any) => {
+              if (!u || typeof u !== "object") return false;
+              const roleUpper = String(u.role || "").toUpperCase();
+              const uname = String(u.username || "").toLowerCase().trim();
+              if (roleUpper === "VENDOR" || uname === "vendor") return true;
+              const isMasterAdmin =
+                roleUpper === "ADMIN" &&
+                uname === "admin" &&
+                !u.businessName &&
+                !u.userSubscription;
+              if (isMasterAdmin) return true;
+
+              const uid = String(u.id || "").trim();
+              const explicitTenant = typeof u.tenantId === "string" ? u.tenantId.trim() : "";
+              const uBiz = String(u.businessName || defStore?.settings?.storeName || "").trim().toLowerCase();
+
+              const hasForeignTenantId = Boolean(explicitTenant && explicitTenant !== DEFAULT_TENANT_ID);
+              const matchesRealTenantId = Boolean(uid && realTenantUserIds.has(uid));
+              const matchesRealTenantSignature = Boolean(uname && uBiz && realTenantUserKeys.has(`${uname}::${uBiz}`));
+
+              if (hasForeignTenantId || matchesRealTenantId || matchesRealTenantSignature) {
+                if (uid) removedIds.push(uid);
+                return false;
+              }
+              return true;
+            });
+
+            const storeNameLeaked = Boolean(
+              removedIds.length > 0 &&
+              defStoreName &&
+              realTenantStoreNames.has(defStoreName)
+            );
+
+            if (removedIds.length === 0 && !storeNameLeaked) continue;
+
+            const updatedDefStore = {
+              ...defStore,
+              users: cleanedUsers,
+              settings: {
+                ...(defStore.settings || {}),
+                tenantId: DEFAULT_TENANT_ID,
+                ...(storeNameLeaked ? { storeName: "Nexus POS" } : {}),
+              },
+            };
+
+            const sanitized = sanitizeServerStore(updatedDefStore, defPart.businessType, DEFAULT_TENANT_ID);
+            storeCache.set(`store:${DEFAULT_TENANT_ID}:${defPart.businessType}`, sanitized, 30000);
+            await Promise.all([
+              writePartitionFileAtomic(defPart.businessType, DEFAULT_TENANT_ID, sanitized),
+              isMySQLConnected() ? saveStoreSnapshotToMySQL(sanitized, defPart.businessType, DEFAULT_TENANT_ID).catch(() => false) : Promise.resolve(false),
+            ]);
+
+            if (isMySQLConnected() && removedIds.length > 0) {
+              try {
+                const pool = await getMySQLPool();
+                if (pool) {
+                  for (const rid of removedIds) {
+                    await pool.query(
+                      `DELETE FROM nexus_users WHERE tenant_id = ? AND business_type = ? AND id = ?`,
+                      [DEFAULT_TENANT_ID, defPart.businessType, rid]
+                    );
+                  }
+                }
+              } catch {}
+            }
+
+            console.log(
+              `[TenantIsolation] Cleaned ${removedIds.length} leaked tenant user(s) from default/${defPart.businessType}.`
+            );
+          } catch {}
+        }
+      } finally {
+        cleanupLeakedDefaultPromise = null;
+      }
+    })();
+    return cleanupLeakedDefaultPromise;
   }
 
   function createUniqueTenantId(prefix = "ten"): string {
@@ -3705,7 +3838,9 @@ async function startServer() {
 
   // Save/Update store data strictly scoped to authorized tenantId + businessType
   app.post("/api/store", apiWriteLimiter, async (req, res) => {
-    const tenantId = resolveAuthorizedTenantId(req, res, undefined, { allowUnauthDefault: true });
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    const tenantId = resolveAuthorizedTenantId(req, res, undefined, { allowUnauthDefault: false });
     if (!tenantId) return;
     const bType = validateBusinessType(req.query.bType || req.body?.settings?.businessType, 'RETAIL');
     const sourceClientId = typeof req.headers["x-client-id"] === "string" ? req.headers["x-client-id"] : undefined;
@@ -3716,7 +3851,15 @@ async function startServer() {
         return res.status(400).json({ error: "Invalid store payload" });
       }
 
-      const authUser: AuthTokenPayload | null = (req as any).authUser || null;
+      // Cross-tenant contamination guard: reject payloads carrying a different tenantId in settings
+      const payloadSettingsTenant =
+        data.settings && typeof data.settings === "object" && typeof data.settings.tenantId === "string"
+          ? data.settings.tenantId.trim()
+          : "";
+      if (payloadSettingsTenant && payloadSettingsTenant !== tenantId && !isVendorSession(authUser)) {
+        return res.status(403).json({ error: "Cross-tenant store payload rejected." });
+      }
+
       const vendorCaller = isVendorSession(authUser);
       const deletedUserIdsHeader = typeof req.headers["x-deleted-user-ids"] === "string" ? req.headers["x-deleted-user-ids"] : "";
       const deletedUserIds = new Set(
@@ -3727,13 +3870,24 @@ async function startServer() {
       );
       const branchExplicitlyEdited = req.headers["x-branch-edited"] === "1";
 
+      // When writing to the default partition, strip any user explicitly stamped with a foreign ten_* tenantId
+      const cleanedIncomingUsers = Array.isArray(data.users)
+        ? data.users.filter((u: any) => {
+            if (!u || typeof u !== "object") return false;
+            if (tenantId === DEFAULT_TENANT_ID && typeof u.tenantId === "string" && u.tenantId.trim() && u.tenantId.trim() !== DEFAULT_TENANT_ID) {
+              return false;
+            }
+            return true;
+          })
+        : data.users;
+
       const existingStore = await loadAuthoritativePartitionStoreForWrite(bType, tenantId);
-      let mergedInput = data;
+      let mergedInput = { ...data, users: cleanedIncomingUsers };
 
       if (existingStore && typeof existingStore === "object") {
         const mergedUsers = mergeUsersPreservingExisting(
           existingStore.users,
-          data.users,
+          cleanedIncomingUsers,
           deletedUserIds,
           vendorCaller
         );
@@ -3768,6 +3922,7 @@ async function startServer() {
           settings: {
             ...existingSettings,
             ...incomingSettings,
+            tenantId,
             ...(safeBranches ? { branches: safeBranches } : {}),
             ...(safeActiveBranchId ? { activeBranchId: safeActiveBranchId } : {}),
             ...(safeSubscription ? { subscription: safeSubscription } : {}),
@@ -3816,7 +3971,9 @@ async function startServer() {
 
   // Reconcile & merge offline client mutations safely with current server partition + MySQL
   app.post("/api/store/sync-offline", apiWriteLimiter, async (req, res) => {
-    const tenantId = resolveAuthorizedTenantId(req, res, undefined, { allowUnauthDefault: true });
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    const tenantId = resolveAuthorizedTenantId(req, res, undefined, { allowUnauthDefault: false });
     if (!tenantId) return;
     const bodyObj = req.body && typeof req.body === "object" ? req.body : {};
     const incomingData =
@@ -3830,6 +3987,14 @@ async function startServer() {
       return res.status(400).json({ error: "Invalid offline sync payload" });
     }
 
+    const incomingSettingsTenant =
+      incomingData.settings && typeof incomingData.settings === "object" && typeof incomingData.settings.tenantId === "string"
+        ? incomingData.settings.tenantId.trim()
+        : "";
+    if (incomingSettingsTenant && incomingSettingsTenant !== tenantId && !isVendorSession(authUser)) {
+      return res.status(403).json({ error: "Cross-tenant offline sync payload rejected." });
+    }
+
     const bType = validateBusinessType(
       req.query.bType || bodyObj.bType || bodyObj.businessType || incomingData?.settings?.businessType,
       "RETAIL"
@@ -3837,7 +4002,6 @@ async function startServer() {
     const deletedIds: Record<string, string[]> =
       bodyObj.deletedIds && typeof bodyObj.deletedIds === "object" ? bodyObj.deletedIds : {};
     const sourceClientId = typeof req.headers["x-client-id"] === "string" ? req.headers["x-client-id"] : undefined;
-    const authUser: AuthTokenPayload | null = (req as any).authUser || null;
     const vendorCaller = isVendorSession(authUser);
 
     res.setHeader("Content-Type", "application/json");
@@ -4551,12 +4715,33 @@ async function startServer() {
   });
 
   // Tenant-Scoped User Sync Endpoint (never touches users of other tenants!)
-  app.post("/api/admin/users/sync", async (req, res) => {
+  app.post("/api/admin/users/sync", apiWriteLimiter, async (req, res) => {
     try {
-      const tenantId = resolveAuthorizedTenantId(req, res, req.body?.tenantId || req.body?.user?.tenantId, { allowUnauthDefault: true });
+      const authUser = requireAuth(req, res);
+      if (!authUser) return;
+      const tenantId = resolveAuthorizedTenantId(req, res, req.body?.tenantId || req.body?.user?.tenantId, { allowUnauthDefault: false });
       if (!tenantId) return;
       const { action, user } = req.body;
       if (!user || !user.id) return res.status(400).json({ error: "Invalid user" });
+
+      if (!isVendorSession(authUser)) {
+        const isSelfUpdate = action === "UPDATE" && String(user.id) === String(authUser.userId);
+        const callerRole = String(authUser.role || "").toUpperCase();
+        if (!isSelfUpdate && callerRole !== "ADMIN") {
+          const primaryBType =
+            Array.isArray(authUser.allowedBusinessTypes) && authUser.allowedBusinessTypes.length > 0
+              ? validateBusinessType(authUser.allowedBusinessTypes[0], "RETAIL")
+              : "RETAIL";
+          const callerStore = await loadCachedPartitionStore(primaryBType, tenantId);
+          const callerRecord = Array.isArray(callerStore?.users)
+            ? callerStore.users.find((u: any) => String(u?.id || "") === String(authUser.userId))
+            : null;
+          const callerPerms: string[] = Array.isArray(callerRecord?.permissions) ? callerRecord.permissions : [];
+          if (!callerPerms.includes("manage_users")) {
+            return res.status(403).json({ error: "Huna ruhusa ya kusimamia akaunti za watumiaji." });
+          }
+        }
+      }
 
       const stampedUser = { ...user, tenantId };
       const allBTypes = ['RETAIL', 'RESTAURANT', 'PHARMACY', 'STATIONERY', 'MICROFINANCE', 'CAR_WASH'];
@@ -6576,6 +6761,1143 @@ async function startServer() {
     }
   });
 
+  // =========================================================================
+  // VENDOR FULL-SYSTEM DATABASE BACKUP, AUTO-SCHEDULER, DOWNLOAD & RESTORE
+  // =========================================================================
+  const SYSTEM_BACKUPS_DIR = path.join(process.cwd(), "backups", "system");
+  const SYSTEM_BACKUP_CONFIG_FILE = path.join(process.cwd(), "backups", "system_backup_config.json");
+  fs.promises.mkdir(SYSTEM_BACKUPS_DIR, { recursive: true }).catch(() => {});
+
+  interface SystemBackupConfig {
+    enabled: boolean;
+    email: string;
+    sendEmailOnBackup: boolean;
+    intervalHours: number;
+    retentionCount: number;
+    includeSqlCopy: boolean;
+    lastRunAt: string | null;
+    lastRunStatus: "SUCCESS" | "ERROR" | null;
+    lastRunMessage: string | null;
+    lastRunFile: string | null;
+    lastEmailStatus: "SENT" | "SKIPPED" | "FAILED" | null;
+    lastEmailMessage: string | null;
+    nextRunAt: string | null;
+    googleDriveEnabled: boolean;
+    googleDriveEmail: string;
+    googleDriveFolderName: string;
+    googleDriveIntervalHours: number;
+    googleDriveIncludeSql: boolean;
+    googleDriveSyncImages: boolean;
+    googleDriveLastSyncAt: string | null;
+    googleDriveLastSyncStatus: "SUCCESS" | "ERROR" | null;
+    googleDriveLastSyncFile: string | null;
+    googleDriveLastSyncMessage: string | null;
+  }
+
+  const DEFAULT_SYSTEM_BACKUP_CONFIG: SystemBackupConfig = {
+    enabled: false,
+    email: "",
+    sendEmailOnBackup: true,
+    intervalHours: 24,
+    retentionCount: 10,
+    includeSqlCopy: true,
+    lastRunAt: null,
+    lastRunStatus: null,
+    lastRunMessage: null,
+    lastRunFile: null,
+    lastEmailStatus: null,
+    lastEmailMessage: null,
+    nextRunAt: null,
+    googleDriveEnabled: false,
+    googleDriveEmail: "",
+    googleDriveFolderName: "NexusPOS Backups",
+    googleDriveIntervalHours: 24,
+    googleDriveIncludeSql: false,
+    googleDriveSyncImages: true,
+    googleDriveLastSyncAt: null,
+    googleDriveLastSyncStatus: null,
+    googleDriveLastSyncFile: null,
+    googleDriveLastSyncMessage: null,
+  };
+
+  const SAFE_UPLOAD_IMAGE_NAME_RE = /^[a-zA-Z0-9._-]{3,160}\.(jpg|jpeg|png|webp|gif)$/i;
+  const MAX_BACKUP_IMAGE_BYTES = 5 * 1024 * 1024;
+
+  function resolveSafeUploadImagePath(fileName: string): string | null {
+    if (!fileName || typeof fileName !== "string") return null;
+    const trimmed = fileName.trim();
+    if (!SAFE_UPLOAD_IMAGE_NAME_RE.test(trimmed)) return null;
+    if (trimmed.includes("..") || trimmed.includes("/") || trimmed.includes("\\")) return null;
+    const baseDir = path.resolve(UPLOADS_DIR);
+    const resolved = path.resolve(baseDir, trimmed);
+    if (!resolved.startsWith(baseDir + path.sep)) return null;
+    return resolved;
+  }
+
+  function guessImageMimeType(fileName: string): string {
+    const lower = fileName.toLowerCase();
+    if (lower.endsWith(".png")) return "image/png";
+    if (lower.endsWith(".webp")) return "image/webp";
+    if (lower.endsWith(".gif")) return "image/gif";
+    return "image/jpeg";
+  }
+
+  async function collectUploadedImagesForBackup(includeBase64 = true): Promise<{
+    images: Array<{ fileName: string; mimeType: string; sizeBytes: number; base64Data: string }>;
+    totalBytes: number;
+  }> {
+    const images: Array<{ fileName: string; mimeType: string; sizeBytes: number; base64Data: string }> = [];
+    let totalBytes = 0;
+    try {
+      if (!fs.existsSync(UPLOADS_DIR)) return { images, totalBytes };
+      const entries = await fs.promises.readdir(UPLOADS_DIR, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        const safePath = resolveSafeUploadImagePath(entry.name);
+        if (!safePath) continue;
+        try {
+          const st = await fs.promises.stat(safePath);
+          if (st.size <= 0 || st.size > MAX_BACKUP_IMAGE_BYTES) continue;
+          totalBytes += st.size;
+          const base64Data = includeBase64 ? (await fs.promises.readFile(safePath)).toString("base64") : "";
+          images.push({
+            fileName: entry.name,
+            mimeType: guessImageMimeType(entry.name),
+            sizeBytes: st.size,
+            base64Data,
+          });
+        } catch {}
+      }
+    } catch {}
+    return { images, totalBytes };
+  }
+
+  const SAFE_BACKUP_FILENAME_RE = /^[a-zA-Z0-9._-]{6,140}\.(json|sql)$/;
+  const ALLOWED_BACKUP_INTERVAL_HOURS = [1, 3, 6, 12, 24, 72, 168];
+
+  function computeNextBackupRunAt(cfg: SystemBackupConfig): string | null {
+    if (!cfg.enabled) return null;
+    const intervalMs = Math.max(1, Number(cfg.intervalHours) || 24) * 60 * 60 * 1000;
+    const baseMs = cfg.lastRunAt && !isNaN(Date.parse(cfg.lastRunAt)) ? Date.parse(cfg.lastRunAt) : Date.now();
+    return new Date(baseMs + intervalMs).toISOString();
+  }
+
+  async function readSystemBackupConfig(): Promise<SystemBackupConfig> {
+    try {
+      if (fs.existsSync(SYSTEM_BACKUP_CONFIG_FILE)) {
+        const raw = await fs.promises.readFile(SYSTEM_BACKUP_CONFIG_FILE, "utf-8");
+        if (raw.trim()) {
+          const parsed = JSON.parse(raw);
+          const merged: SystemBackupConfig = {
+            ...DEFAULT_SYSTEM_BACKUP_CONFIG,
+            ...(parsed && typeof parsed === "object" ? parsed : {}),
+          };
+          merged.nextRunAt = computeNextBackupRunAt(merged);
+          return merged;
+        }
+      }
+    } catch (e: any) {
+      console.warn("[SystemBackup] Could not read config:", e?.message);
+    }
+    return { ...DEFAULT_SYSTEM_BACKUP_CONFIG };
+  }
+
+  async function writeSystemBackupConfig(cfg: SystemBackupConfig): Promise<SystemBackupConfig> {
+    await fs.promises.mkdir(path.dirname(SYSTEM_BACKUP_CONFIG_FILE), { recursive: true });
+    const nextCfg: SystemBackupConfig = {
+      ...cfg,
+      nextRunAt: computeNextBackupRunAt(cfg),
+    };
+    await writeJsonAtomic(SYSTEM_BACKUP_CONFIG_FILE, nextCfg);
+    return nextCfg;
+  }
+
+  function resolveSafeBackupFilePath(filename: string): string | null {
+    if (!filename || typeof filename !== "string") return null;
+    const trimmed = filename.trim();
+    if (!SAFE_BACKUP_FILENAME_RE.test(trimmed)) return null;
+    if (trimmed.includes("..") || trimmed.includes("/") || trimmed.includes("\\")) return null;
+    const resolved = path.resolve(SYSTEM_BACKUPS_DIR, trimmed);
+    const baseDir = path.resolve(SYSTEM_BACKUPS_DIR);
+    if (!resolved.startsWith(baseDir + path.sep)) return null;
+    return resolved;
+  }
+
+  function stripDangerousKeysDeep(input: any, depth = 0): any {
+    if (depth > 25 || input === null || typeof input !== "object") return input;
+    if (Array.isArray(input)) {
+      return input.map((item) => stripDangerousKeysDeep(item, depth + 1));
+    }
+    const clean: Record<string, any> = {};
+    for (const [k, v] of Object.entries(input)) {
+      if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+      clean[k] = stripDangerousKeysDeep(v, depth + 1);
+    }
+    return clean;
+  }
+
+  async function buildFullSystemBackupPayload(trigger: "MANUAL" | "AUTO" | "PRE_RESTORE" | "DOWNLOAD") {
+    const partitionKeyMap = new Map<string, { tenantId: string; businessType: string }>();
+
+    const diskPartitions = await listAllTenantPartitions();
+    for (const p of diskPartitions) {
+      const k = `${p.tenantId}::${p.businessType}`;
+      partitionKeyMap.set(k, { tenantId: p.tenantId, businessType: p.businessType });
+    }
+
+    if (isMySQLConnected()) {
+      const mysqlPartitions = await listAllMySQLStorePartitions();
+      for (const p of mysqlPartitions) {
+        const safeTenant = validateTenantId(p.tenantId, DEFAULT_TENANT_ID);
+        const safeBType = validateBusinessType(p.businessType, "RETAIL");
+        const k = `${safeTenant}::${safeBType}`;
+        if (!partitionKeyMap.has(k)) {
+          partitionKeyMap.set(k, { tenantId: safeTenant, businessType: safeBType });
+        }
+      }
+    }
+
+    const partitions: Array<{ tenantId: string; businessType: string; store: any }> = [];
+    const tenantIds = new Set<string>();
+    let totalProducts = 0;
+    let totalSales = 0;
+    let totalCustomers = 0;
+    let totalExpenses = 0;
+    let totalUsers = 0;
+    let embeddedProductImagesCount = 0;
+
+    for (const entry of partitionKeyMap.values()) {
+      let storeData: any = null;
+      if (isMySQLConnected()) {
+        try {
+          storeData = await getStoreFromMySQL(entry.businessType, entry.tenantId);
+        } catch {}
+      }
+      if (!storeData) {
+        const pFile = getPartitionFilePath(entry.businessType, entry.tenantId);
+        if (fs.existsSync(pFile)) {
+          try {
+            const raw = await fs.promises.readFile(pFile, "utf-8");
+            if (raw.trim()) storeData = JSON.parse(raw);
+          } catch {}
+        }
+      }
+      if (!storeData || typeof storeData !== "object") continue;
+
+      tenantIds.add(entry.tenantId);
+      const productsList = Array.isArray(storeData.products) ? storeData.products : [];
+      totalProducts += productsList.length;
+      for (const p of productsList) {
+        const img = p?.imageUrl || p?.image;
+        if (typeof img === "string" && img.startsWith("data:image/")) {
+          embeddedProductImagesCount++;
+        }
+      }
+      totalSales += Array.isArray(storeData.sales) ? storeData.sales.length : 0;
+      totalCustomers += Array.isArray(storeData.customers) ? storeData.customers.length : 0;
+      totalExpenses += Array.isArray(storeData.expenses) ? storeData.expenses.length : 0;
+      totalUsers += Array.isArray(storeData.users) ? storeData.users.length : 0;
+
+      partitions.push({
+        tenantId: entry.tenantId,
+        businessType: entry.businessType,
+        store: storeData,
+      });
+    }
+
+    const { images: uploadedImages, totalBytes: uploadedImagesBytes } = await collectUploadedImagesForBackup(true);
+
+    let platformSettings: any = null;
+    try {
+      platformSettings = await getGlobalServerSettings();
+    } catch {}
+
+    let transactions: any[] = [];
+    try {
+      if (fs.existsSync(TRANSACTIONS_FILE)) {
+        const rawTx = await fs.promises.readFile(TRANSACTIONS_FILE, "utf-8");
+        const parsedTx = rawTx.trim() ? JSON.parse(rawTx) : [];
+        if (Array.isArray(parsedTx)) transactions = parsedTx;
+      }
+    } catch {}
+
+    let visitorLogs: any[] = [];
+    try {
+      if (fs.existsSync(VISITOR_LOGS_FILE)) {
+        const rawVis = await fs.promises.readFile(VISITOR_LOGS_FILE, "utf-8");
+        const parsedVis = rawVis.trim() ? JSON.parse(rawVis) : [];
+        if (Array.isArray(parsedVis)) visitorLogs = parsedVis;
+      }
+    } catch {}
+
+    return {
+      format: "NEXUS_POS_FULL_SYSTEM_BACKUP" as const,
+      version: 1,
+      generatedAt: new Date().toISOString(),
+      trigger,
+      summary: {
+        tenantsCount: tenantIds.size,
+        partitionsCount: partitions.length,
+        totalProducts,
+        totalSales,
+        totalCustomers,
+        totalExpenses,
+        totalUsers,
+        transactionsCount: transactions.length,
+        visitorLogsCount: visitorLogs.length,
+        uploadedImagesCount: uploadedImages.length,
+        uploadedImagesBytes,
+        embeddedProductImagesCount,
+        totalProductImages: uploadedImages.length + embeddedProductImagesCount,
+      },
+      platformSettings,
+      transactions,
+      visitorLogs,
+      uploadedImages,
+      partitions,
+    };
+  }
+
+  async function detectBackupEmailChannel(): Promise<{ configured: boolean; provider: string | null }> {
+    const envSmtpHost = String(process.env.SMTP_HOST || "").trim();
+    const envSmtpUser = String(process.env.SMTP_USER || "").trim();
+    const envSmtpPass = String(process.env.SMTP_PASS || "").trim();
+    if (envSmtpHost && envSmtpUser && envSmtpPass) {
+      return { configured: true, provider: "ENV_SMTP" };
+    }
+    const resendApiKey = String(process.env.RESEND_API_KEY || "").trim();
+    if (resendApiKey) {
+      return { configured: true, provider: "RESEND" };
+    }
+    const globalSettings = await getGlobalServerSettings();
+    const cfg = globalSettings?.emailConfig;
+    if (cfg && cfg.enabled && cfg.provider !== "EmailJS") {
+      const host = String(cfg.host || (cfg.provider === "Gmail" ? "smtp.gmail.com" : "")).trim();
+      const user = String(cfg.user || "").trim();
+      const pass = String(cfg.password || "").trim();
+      if (host && user && pass) {
+        return { configured: true, provider: "SETTINGS_SMTP" };
+      }
+    }
+    return { configured: false, provider: null };
+  }
+
+  async function sendBackupEmailIfConfigured(params: {
+    toEmail: string;
+    filename: string;
+    filePath: string;
+    fileSizeBytes: number;
+    trigger: string;
+    summary: {
+      tenantsCount: number;
+      partitionsCount: number;
+      totalProducts: number;
+      totalSales: number;
+      totalCustomers: number;
+    };
+  }): Promise<{ status: "SENT" | "SKIPPED" | "FAILED"; message: string }> {
+    const to = String(params.toEmail || "").trim();
+    if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+      return { status: "SKIPPED", message: "Hakuna email halali ya mpokeaji iliyowekwa." };
+    }
+
+    const sizeMb = (params.fileSizeBytes / (1024 * 1024)).toFixed(2);
+    const MAX_ATTACHMENT_BYTES = 14 * 1024 * 1024;
+    const canAttach = params.fileSizeBytes > 0 && params.fileSizeBytes <= MAX_ATTACHMENT_BYTES;
+    const subject = `[Nexus POS] Full System Backup (${params.trigger}) - ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC`;
+    const textBody = [
+      `Habari Vendor,`,
+      ``,
+      `Nakala kamili ya database ya mfumo mzima wa Nexus POS imehifadhiwa kikamilifu kwenye seva.`,
+      ``,
+      `Faili: ${params.filename}`,
+      `Ukubwa: ${sizeMb} MB`,
+      `Aina: ${params.trigger}`,
+      `Biashara (Tenants): ${params.summary.tenantsCount} (${params.summary.partitionsCount} partitions)`,
+      `Jumla ya Bidhaa: ${params.summary.totalProducts}`,
+      `Jumla ya Mauzo: ${params.summary.totalSales}`,
+      `Jumla ya Wateja: ${params.summary.totalCustomers}`,
+      ``,
+      canAttach
+        ? `Faili la nakala (.json) limeambatanishwa kwenye barua pepe hii.`
+        : `Faili ni kubwa zaidi ya 14 MB kwa attachment ya email — pakua nakala moja kwa moja kutoka Vendor Portal > Backup ya Database.`,
+    ].join("\n");
+
+    const envSmtpHost = String(process.env.SMTP_HOST || "").trim();
+    const envSmtpUser = String(process.env.SMTP_USER || "").trim();
+    const envSmtpPass = String(process.env.SMTP_PASS || "").trim();
+    const envSmtpPort = Number(process.env.SMTP_PORT || 587) || 587;
+    const envSmtpSecure = String(process.env.SMTP_SECURE || "").toLowerCase() === "true" || envSmtpPort === 465;
+    const envSmtpFrom = String(process.env.SMTP_FROM || envSmtpUser || "no-reply@nexuspos.co.tz").trim();
+
+    if (envSmtpHost && envSmtpUser && envSmtpPass) {
+      try {
+        const transporter = nodemailer.createTransport({
+          host: envSmtpHost,
+          port: envSmtpPort,
+          secure: envSmtpSecure,
+          auth: { user: envSmtpUser, pass: envSmtpPass },
+          connectionTimeout: 10000,
+          greetingTimeout: 10000,
+          socketTimeout: 20000,
+        });
+        await transporter.sendMail({
+          from: envSmtpFrom.includes("<") ? envSmtpFrom : `"Nexus POS Backup" <${envSmtpFrom}>`,
+          to,
+          subject,
+          text: textBody,
+          ...(canAttach ? { attachments: [{ filename: params.filename, path: params.filePath }] } : {}),
+        });
+        return {
+          status: "SENT",
+          message: canAttach
+            ? `Nakala imetumwa kwa ${to} (SMTP + attachment).`
+            : `Taarifa ya backup imetumwa kwa ${to} (faili > 14MB, pakua kwenye Vendor Portal).`,
+        };
+      } catch (err: any) {
+        return { status: "FAILED", message: `SMTP ilishindwa kutuma email: ${err?.message || "Connection error"}` };
+      }
+    }
+
+    const globalSettings = await getGlobalServerSettings();
+    const cfg = globalSettings?.emailConfig;
+    if (cfg && cfg.enabled && cfg.provider !== "EmailJS") {
+      const host = String(cfg.host || (cfg.provider === "Gmail" ? "smtp.gmail.com" : "")).trim();
+      const user = String(cfg.user || "").trim();
+      const pass = String(cfg.password || "").trim();
+      const port = Number(cfg.port || 587) || 587;
+      if (host && user && pass) {
+        try {
+          const transporter = nodemailer.createTransport({
+            host,
+            port,
+            secure: port === 465,
+            auth: { user, pass },
+            connectionTimeout: 10000,
+            greetingTimeout: 10000,
+            socketTimeout: 20000,
+          });
+          const fromEmail = String(cfg.fromEmail || user).trim();
+          const fromName = String(cfg.fromName || "Nexus POS Backup").trim();
+          await transporter.sendMail({
+            from: `"${fromName.replace(/"/g, "")}" <${fromEmail}>`,
+            to,
+            subject,
+            text: textBody,
+            ...(canAttach ? { attachments: [{ filename: params.filename, path: params.filePath }] } : {}),
+          });
+          return {
+            status: "SENT",
+            message: canAttach
+              ? `Nakala imetumwa kwa ${to} (Settings SMTP + attachment).`
+              : `Taarifa ya backup imetumwa kwa ${to} (Settings SMTP).`,
+          };
+        } catch (err: any) {
+          return { status: "FAILED", message: `SMTP ya mfumo ilishindwa: ${err?.message || "Auth error"}` };
+        }
+      }
+    }
+
+    const resendApiKey = String(process.env.RESEND_API_KEY || "").trim();
+    if (resendApiKey) {
+      try {
+        const fromAddress = String(process.env.SMTP_FROM || "Nexus POS Backup <onboarding@resend.dev>").trim();
+        const response = await fetchWithTimeout("https://api.resend.com/emails", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${resendApiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            from: fromAddress,
+            to: [to],
+            subject,
+            text: textBody,
+          }),
+        }, 12000);
+        if (response.ok) {
+          return { status: "SENT", message: `Taarifa ya backup imetumwa kwa ${to} kupitia Resend.` };
+        }
+        return { status: "FAILED", message: `Resend API ilirudisha kosa (${response.status}).` };
+      } catch (err: any) {
+        return { status: "FAILED", message: `Resend error: ${err?.message || "Network error"}` };
+      }
+    }
+
+    return {
+      status: "SKIPPED",
+      message: "Backup imehifadhiwa kwenye seva. Weka SMTP_HOST/SMTP_USER/SMTP_PASS kwenye .env ili itumwe kwa email moja kwa moja.",
+    };
+  }
+
+  async function listSavedSystemBackups() {
+    await fs.promises.mkdir(SYSTEM_BACKUPS_DIR, { recursive: true });
+    const entries = await fs.promises.readdir(SYSTEM_BACKUPS_DIR, { withFileTypes: true });
+    const files: Array<{
+      filename: string;
+      format: "json" | "sql";
+      trigger: "AUTO" | "MANUAL" | "PRE_RESTORE";
+      sizeBytes: number;
+      createdAt: string;
+    }> = [];
+
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      if (!SAFE_BACKUP_FILENAME_RE.test(entry.name)) continue;
+      const fullPath = resolveSafeBackupFilePath(entry.name);
+      if (!fullPath) continue;
+      try {
+        const st = await fs.promises.stat(fullPath);
+        const lower = entry.name.toLowerCase();
+        const trigger: "AUTO" | "MANUAL" | "PRE_RESTORE" = lower.includes("_pre_restore_")
+          ? "PRE_RESTORE"
+          : lower.includes("_auto_")
+            ? "AUTO"
+            : "MANUAL";
+        files.push({
+          filename: entry.name,
+          format: lower.endsWith(".sql") ? "sql" : "json",
+          trigger,
+          sizeBytes: st.size,
+          createdAt: st.mtime.toISOString(),
+        });
+      } catch {}
+    }
+
+    files.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    return files;
+  }
+
+  async function pruneOldSystemBackups(retentionCount: number): Promise<void> {
+    const keep = Math.min(50, Math.max(2, Math.round(Number(retentionCount) || 10)));
+    const all = await listSavedSystemBackups();
+    const autoJson = all.filter((f) => f.trigger === "AUTO" && f.format === "json");
+    const autoSql = all.filter((f) => f.trigger === "AUTO" && f.format === "sql");
+    const preRestore = all.filter((f) => f.trigger === "PRE_RESTORE");
+
+    const toDelete = [
+      ...autoJson.slice(keep),
+      ...autoSql.slice(keep),
+      ...preRestore.slice(5),
+    ];
+
+    for (const item of toDelete) {
+      const target = resolveSafeBackupFilePath(item.filename);
+      if (target) {
+        await fs.promises.unlink(target).catch(() => {});
+      }
+    }
+  }
+
+  let isSystemBackupRunning = false;
+
+  async function runFullSystemBackup(
+    trigger: "MANUAL" | "AUTO" | "PRE_RESTORE"
+  ): Promise<{
+    success: boolean;
+    filename: string;
+    sqlFilename: string | null;
+    sizeBytes: number;
+    summary: any;
+    emailResult: { status: "SENT" | "SKIPPED" | "FAILED"; message: string };
+    config: SystemBackupConfig;
+  }> {
+    if (isSystemBackupRunning) {
+      throw new Error("Backup nyingine ya mfumo mzima inaendelea sasa hivi. Subiri sekunde chache.");
+    }
+    isSystemBackupRunning = true;
+    try {
+      await fs.promises.mkdir(SYSTEM_BACKUPS_DIR, { recursive: true });
+      const cfg = await readSystemBackupConfig();
+      const payload = await buildFullSystemBackupPayload(trigger);
+
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+      const baseName = `nexus_full_backup_${trigger.toLowerCase()}_${stamp}`;
+      const jsonFilename = `${baseName}.json`;
+      const jsonPath = resolveSafeBackupFilePath(jsonFilename);
+      if (!jsonPath) throw new Error("Invalid generated backup filename");
+
+      await writeJsonAtomic(jsonPath, payload);
+      const stat = await fs.promises.stat(jsonPath);
+
+      let sqlFilename: string | null = null;
+      if (cfg.includeSqlCopy && trigger !== "PRE_RESTORE") {
+        const candidateSql = `${baseName}.sql`;
+        const sqlPath = resolveSafeBackupFilePath(candidateSql);
+        if (sqlPath) {
+          const sqlContent = generateFullSystemSQLDump({
+            partitions: payload.partitions,
+            platformSettings: payload.platformSettings,
+            transactions: payload.transactions,
+            visitorLogs: payload.visitorLogs,
+            uploadedImages: payload.uploadedImages,
+            generatedAt: payload.generatedAt,
+          });
+          const tmpSql = `${sqlPath}.tmp.${process.pid}.${Date.now()}`;
+          await fs.promises.writeFile(tmpSql, sqlContent, "utf-8");
+          await fs.promises.rename(tmpSql, sqlPath);
+          sqlFilename = candidateSql;
+        }
+      }
+
+      await pruneOldSystemBackups(cfg.retentionCount);
+
+      let emailResult: { status: "SENT" | "SKIPPED" | "FAILED"; message: string } = {
+        status: "SKIPPED",
+        message: "Kutuma email kumezimwa.",
+      };
+
+      if (trigger !== "PRE_RESTORE" && cfg.sendEmailOnBackup && cfg.email.trim()) {
+        emailResult = await sendBackupEmailIfConfigured({
+          toEmail: cfg.email.trim(),
+          filename: jsonFilename,
+          filePath: jsonPath,
+          fileSizeBytes: stat.size,
+          trigger,
+          summary: payload.summary,
+        });
+      }
+
+      const updatedCfg =
+        trigger === "PRE_RESTORE"
+          ? cfg
+          : await writeSystemBackupConfig({
+              ...cfg,
+              lastRunAt: payload.generatedAt,
+              lastRunStatus: "SUCCESS",
+              lastRunMessage: `Backup imekamilika (${payload.summary.tenantsCount} biashara, ${payload.summary.partitionsCount} partitions).`,
+              lastRunFile: jsonFilename,
+              lastEmailStatus: emailResult.status,
+              lastEmailMessage: emailResult.message,
+            });
+
+      return {
+        success: true,
+        filename: jsonFilename,
+        sqlFilename,
+        sizeBytes: stat.size,
+        summary: payload.summary,
+        emailResult,
+        config: updatedCfg,
+      };
+    } catch (err: any) {
+      if (trigger !== "PRE_RESTORE") {
+        const cfg = await readSystemBackupConfig();
+        await writeSystemBackupConfig({
+          ...cfg,
+          lastRunAt: new Date().toISOString(),
+          lastRunStatus: "ERROR",
+          lastRunMessage: err?.message || "Backup failed",
+        }).catch(() => {});
+      }
+      throw err;
+    } finally {
+      isSystemBackupRunning = false;
+    }
+  }
+
+  // Background automatic full-system backup scheduler (checks every 60s)
+  setInterval(() => {
+    void (async () => {
+      try {
+        if (isSystemBackupRunning) return;
+        const cfg = await readSystemBackupConfig();
+        if (!cfg.enabled) return;
+        const intervalMs = Math.max(1, Number(cfg.intervalHours) || 24) * 60 * 60 * 1000;
+        const lastMs = cfg.lastRunAt && !isNaN(Date.parse(cfg.lastRunAt)) ? Date.parse(cfg.lastRunAt) : 0;
+        if (!lastMs || Date.now() - lastMs >= intervalMs) {
+          console.log(`[SystemBackup] Running scheduled AUTO backup (interval=${cfg.intervalHours}h)...`);
+          const res = await runFullSystemBackup("AUTO");
+          console.log(`[SystemBackup] AUTO backup completed: ${res.filename} (${res.emailResult.status})`);
+        }
+      } catch (e: any) {
+        console.warn("[SystemBackup] Scheduled backup error:", e?.message || e);
+      }
+    })();
+  }, 60 * 1000).unref();
+
+  // Vendor ONLY: Get auto-backup schedule config, email readiness, and live full-system stats
+  app.get("/api/vendor/system-backup/config", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const [config, emailChannel, files, livePayload] = await Promise.all([
+        readSystemBackupConfig(),
+        detectBackupEmailChannel(),
+        listSavedSystemBackups(),
+        buildFullSystemBackupPayload("DOWNLOAD"),
+      ]);
+      res.json({
+        success: true,
+        config,
+        emailChannel,
+        backupsCount: files.length,
+        totalBackupBytes: files.reduce((sum, f) => sum + f.sizeBytes, 0),
+        liveSummary: livePayload.summary,
+        mysqlConnected: isMySQLConnected(),
+      });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "Imeshindwa kusoma mipangilio ya backup." });
+    }
+  });
+
+  // Vendor ONLY: Update auto-backup schedule & email config
+  app.post("/api/vendor/system-backup/config", apiSensitiveLimiter, async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const existing = await readSystemBackupConfig();
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const email = typeof body.email === "string" ? body.email.trim() : existing.email;
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return res.status(400).json({ success: false, error: "Tafadhali weka anwani ya email iliyo sahihi." });
+      }
+      const rawInterval = Number(body.intervalHours ?? existing.intervalHours);
+      const intervalHours = ALLOWED_BACKUP_INTERVAL_HOURS.includes(rawInterval)
+        ? rawInterval
+        : Math.min(168, Math.max(1, Math.round(rawInterval || 24)));
+      const retentionCount = Math.min(50, Math.max(2, Math.round(Number(body.retentionCount ?? existing.retentionCount) || 10)));
+
+      const googleDriveEmail =
+        typeof body.googleDriveEmail === "string" ? body.googleDriveEmail.trim() : existing.googleDriveEmail;
+      if (googleDriveEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(googleDriveEmail)) {
+        return res.status(400).json({ success: false, error: "Tafadhali weka email halali ya Google Drive." });
+      }
+      const rawDriveInterval = Number(body.googleDriveIntervalHours ?? existing.googleDriveIntervalHours);
+      const googleDriveIntervalHours = ALLOWED_BACKUP_INTERVAL_HOURS.includes(rawDriveInterval)
+        ? rawDriveInterval
+        : Math.min(168, Math.max(1, Math.round(rawDriveInterval || 24)));
+      const googleDriveFolderName =
+        typeof body.googleDriveFolderName === "string" && body.googleDriveFolderName.trim()
+          ? body.googleDriveFolderName.trim().replace(/['"\\]/g, "").slice(0, 80)
+          : existing.googleDriveFolderName || "NexusPOS Backups";
+
+      const saved = await writeSystemBackupConfig({
+        ...existing,
+        enabled: typeof body.enabled === "boolean" ? body.enabled : existing.enabled,
+        email,
+        sendEmailOnBackup: typeof body.sendEmailOnBackup === "boolean" ? body.sendEmailOnBackup : existing.sendEmailOnBackup,
+        intervalHours,
+        retentionCount,
+        includeSqlCopy: typeof body.includeSqlCopy === "boolean" ? body.includeSqlCopy : existing.includeSqlCopy,
+        googleDriveEnabled: typeof body.googleDriveEnabled === "boolean" ? body.googleDriveEnabled : existing.googleDriveEnabled,
+        googleDriveEmail,
+        googleDriveFolderName,
+        googleDriveIntervalHours,
+        googleDriveIncludeSql: typeof body.googleDriveIncludeSql === "boolean" ? body.googleDriveIncludeSql : existing.googleDriveIncludeSql,
+        googleDriveSyncImages: typeof body.googleDriveSyncImages === "boolean" ? body.googleDriveSyncImages : existing.googleDriveSyncImages,
+      });
+
+      const emailChannel = await detectBackupEmailChannel();
+      res.json({
+        success: true,
+        config: saved,
+        emailChannel,
+        message: saved.googleDriveEnabled || saved.enabled
+          ? "Mipangilio ya Automatic Backup (Google Drive & Seva) imehifadhiwa kikamilifu!"
+          : "Mipangilio ya backup ya mfumo mzima imehifadhiwa.",
+      });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "Imeshindwa kuhifadhi mipangilio ya backup." });
+    }
+  });
+
+  // Vendor ONLY: Record latest Google Drive sync status (metadata only, no tokens)
+  app.post("/api/vendor/system-backup/drive-status", apiSensitiveLimiter, async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const existing = await readSystemBackupConfig();
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const status = body.status === "ERROR" ? "ERROR" : "SUCCESS";
+      const file = typeof body.filename === "string" ? body.filename.trim().slice(0, 180) : existing.googleDriveLastSyncFile;
+      const message = typeof body.message === "string" ? body.message.trim().slice(0, 300) : null;
+      const email =
+        typeof body.email === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email.trim())
+          ? body.email.trim()
+          : existing.googleDriveEmail;
+
+      const saved = await writeSystemBackupConfig({
+        ...existing,
+        googleDriveEmail: email,
+        googleDriveLastSyncAt: new Date().toISOString(),
+        googleDriveLastSyncStatus: status,
+        googleDriveLastSyncFile: file || null,
+        googleDriveLastSyncMessage: message,
+      });
+
+      res.json({ success: true, config: saved });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "Imeshindwa kuhifadhi taarifa ya Google Drive sync." });
+    }
+  });
+
+  // Vendor ONLY: List all saved server backup snapshots
+  app.get("/api/vendor/system-backup/list", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const files = await listSavedSystemBackups();
+      res.json({ success: true, files });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "Imeshindwa kuorodhesha nakala za backup." });
+    }
+  });
+
+  // Vendor ONLY: Trigger an immediate full-system backup snapshot on server
+  app.post("/api/vendor/system-backup/run", apiSensitiveLimiter, async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const result = await runFullSystemBackup("MANUAL");
+      const files = await listSavedSystemBackups();
+      res.json({
+        ...result,
+        files,
+        message: `Backup kamili ya mfumo mzima (${result.filename}) imehifadhiwa kikamilifu!`,
+      });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "Imeshindwa kutengeneza backup ya mfumo mzima." });
+    }
+  });
+
+  // Vendor ONLY: Direct download of complete full-system JSON database archive
+  app.get("/api/vendor/system-backup/export-json", async (req, res) => {
+    if (!requireVendor(req, res)) return;
+    try {
+      const payload = await buildFullSystemBackupPayload("DOWNLOAD");
+      const dateTag = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="nexus_pos_FULL_SYSTEM_${dateTag}.json"`);
+      res.send(JSON.stringify(payload, null, 2));
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "Imeshindwa kupakua database ya mfumo mzima (JSON)." });
+    }
+  });
+
+  // Vendor ONLY: Direct download of complete full-system SQL MySQL dump
+  app.get("/api/vendor/system-backup/export-sql", async (req, res) => {
+    if (!requireVendor(req, res)) return;
+    try {
+      const payload = await buildFullSystemBackupPayload("DOWNLOAD");
+      const sqlContent = generateFullSystemSQLDump({
+        partitions: payload.partitions,
+        platformSettings: payload.platformSettings,
+        transactions: payload.transactions,
+        visitorLogs: payload.visitorLogs,
+        uploadedImages: payload.uploadedImages,
+        generatedAt: payload.generatedAt,
+      });
+      const dateTag = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+      res.setHeader("Content-Type", "application/sql; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="nexus_pos_FULL_SYSTEM_${dateTag}.sql"`);
+      res.send(sqlContent);
+    } catch (e: any) {
+      res.status(500).send(`-- Error generating full-system SQL backup: ${e?.message || "Unknown error"}`);
+    }
+  });
+
+  // Vendor ONLY: Export all customer product & store images (public/uploads + embedded base64) for Google Drive folder sync
+  app.get("/api/vendor/system-backup/images", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const payload = await buildFullSystemBackupPayload("DOWNLOAD");
+      const allImages: Array<{
+        fileName: string;
+        mimeType: string;
+        sizeBytes: number;
+        base64Data: string;
+        source: "upload" | "embedded";
+      }> = [];
+      const seenNames = new Set<string>();
+
+      // 1. All files stored in public/uploads/
+      for (const img of payload.uploadedImages || []) {
+        if (!img.fileName || !img.base64Data) continue;
+        seenNames.add(img.fileName);
+        allImages.push({
+          fileName: img.fileName,
+          mimeType: img.mimeType,
+          sizeBytes: img.sizeBytes,
+          base64Data: img.base64Data,
+          source: "upload",
+        });
+      }
+
+      // 2. Embedded base64 product images across all tenants
+      for (const part of payload.partitions) {
+        const productsList = Array.isArray(part.store?.products) ? part.store.products : [];
+        for (const p of productsList) {
+          const rawImg = p?.imageUrl || p?.image;
+          if (typeof rawImg !== "string" || !rawImg.startsWith("data:image/")) continue;
+          const m = rawImg.match(/^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,(.+)$/i);
+          if (!m) continue;
+          const mimeType = m[1].toLowerCase() === "image/jpg" ? "image/jpeg" : m[1].toLowerCase();
+          const b64 = m[2];
+          const ext = mimeType.split("/")[1] === "jpeg" ? "jpg" : mimeType.split("/")[1];
+          const safeTenant = String(part.tenantId || "default").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24);
+          const safeProd = String(p?.sku || p?.name || p?.id || "item")
+            .replace(/[^a-zA-Z0-9_-]/g, "_")
+            .replace(/_+/g, "_")
+            .slice(0, 48);
+          const fileName = `prod_${safeTenant}_${safeProd}_${String(p?.id || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 12)}.${ext}`;
+          if (seenNames.has(fileName)) continue;
+          const sizeBytes = Math.floor((b64.length * 3) / 4);
+          if (sizeBytes <= 0 || sizeBytes > MAX_BACKUP_IMAGE_BYTES) continue;
+          seenNames.add(fileName);
+          allImages.push({
+            fileName,
+            mimeType,
+            sizeBytes,
+            base64Data: b64,
+            source: "embedded",
+          });
+        }
+      }
+
+      res.json({
+        success: true,
+        count: allImages.length,
+        totalBytes: allImages.reduce((sum, i) => sum + i.sizeBytes, 0),
+        images: allImages,
+      });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "Imeshindwa kukusanya picha za bidhaa." });
+    }
+  });
+
+  // Vendor ONLY: Download a specific saved backup snapshot from backups/system/
+  app.get("/api/vendor/system-backup/download/:filename", async (req, res) => {
+    if (!requireVendor(req, res)) return;
+    try {
+      const filename = String(req.params.filename || "").trim();
+      const targetPath = resolveSafeBackupFilePath(filename);
+      if (!targetPath || !fs.existsSync(targetPath)) {
+        return res.status(404).json({ success: false, error: "Faili la backup halikupatikana." });
+      }
+      const isSql = filename.toLowerCase().endsWith(".sql");
+      res.setHeader("Content-Type", isSql ? "application/sql; charset=utf-8" : "application/json; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      const stream = fs.createReadStream(targetPath);
+      stream.pipe(res);
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "Imeshindwa kupakua faili la backup." });
+    }
+  });
+
+  // Vendor ONLY: Delete a saved backup snapshot file
+  app.delete("/api/vendor/system-backup/file/:filename", apiSensitiveLimiter, async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const filename = String(req.params.filename || "").trim();
+      const targetPath = resolveSafeBackupFilePath(filename);
+      if (!targetPath || !fs.existsSync(targetPath)) {
+        return res.status(404).json({ success: false, error: "Faili la backup halikupatikana." });
+      }
+      await fs.promises.unlink(targetPath);
+      const files = await listSavedSystemBackups();
+      res.json({ success: true, files, message: `Faili ${filename} limefutwa.` });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "Imeshindwa kufuta faili la backup." });
+    }
+  });
+
+  // Vendor ONLY: Upload & Restore ENTIRE system database (supports full-system .json, .sql, or saved server snapshot)
+  app.post("/api/vendor/system-backup/restore", apiSensitiveLimiter, async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      let rawBackupObj: any = null;
+      let rawSqlText: string | null = null;
+
+      if (typeof body.snapshotFilename === "string" && body.snapshotFilename.trim()) {
+        const snapPath = resolveSafeBackupFilePath(body.snapshotFilename.trim());
+        if (!snapPath || !fs.existsSync(snapPath)) {
+          return res.status(404).json({ success: false, error: "Faili la snapshot lililochaguliwa halikupatikana kwenye seva." });
+        }
+        const fileContent = await fs.promises.readFile(snapPath, "utf-8");
+        if (body.snapshotFilename.toLowerCase().endsWith(".sql")) {
+          rawSqlText = fileContent;
+        } else {
+          rawBackupObj = JSON.parse(fileContent);
+        }
+      } else if (typeof body.sql === "string" && body.sql.trim()) {
+        rawSqlText = body.sql;
+      } else if (body.backup && typeof body.backup === "object") {
+        rawBackupObj = body.backup;
+      } else if (body.format === "NEXUS_POS_FULL_SYSTEM_BACKUP" || Array.isArray(body.partitions)) {
+        rawBackupObj = body;
+      } else {
+        return res.status(400).json({
+          success: false,
+          error: "Tafadhali pakia faili halali la Nexus POS (.json au .sql) au chagua snapshot iliyohifadhiwa.",
+        });
+      }
+
+      let partitionsToRestore: Array<{ tenantId: string; businessType: string; store: any }> = [];
+      let platformSettingsToRestore: any = undefined;
+      let transactionsToRestore: any[] | undefined = undefined;
+      let visitorLogsToRestore: any[] | undefined = undefined;
+      let uploadedImagesToRestore: Array<{ fileName: string; base64Data: string }> = [];
+
+      if (rawSqlText !== null) {
+        const parsedSql = parseFullSystemSQLDump(rawSqlText);
+        if (!parsedSql.partitions || parsedSql.partitions.length === 0) {
+          return res.status(400).json({
+            success: false,
+            error: "Faili la .sql halina data halali ya Nexus POS (hakuna jedwali za nexus_* au nexus_system_store).",
+          });
+        }
+        partitionsToRestore = parsedSql.partitions;
+        platformSettingsToRestore = parsedSql.platformSettings;
+        transactionsToRestore = parsedSql.transactions;
+        visitorLogsToRestore = parsedSql.visitorLogs;
+        if (Array.isArray(parsedSql.uploadedImages)) {
+          uploadedImagesToRestore = parsedSql.uploadedImages;
+        }
+      } else {
+        const cleaned = stripDangerousKeysDeep(rawBackupObj);
+        if (cleaned?.format === "NEXUS_POS_FULL_SYSTEM_BACKUP" && Array.isArray(cleaned.partitions)) {
+          partitionsToRestore = cleaned.partitions.filter(
+            (p: any) => p && typeof p === "object" && p.store && typeof p.store === "object"
+          );
+          if (cleaned.platformSettings && typeof cleaned.platformSettings === "object" && !Array.isArray(cleaned.platformSettings)) {
+            platformSettingsToRestore = cleaned.platformSettings;
+          }
+          if (Array.isArray(cleaned.transactions)) {
+            transactionsToRestore = cleaned.transactions;
+          }
+          if (Array.isArray(cleaned.visitorLogs)) {
+            visitorLogsToRestore = cleaned.visitorLogs;
+          }
+          if (Array.isArray(cleaned.uploadedImages)) {
+            uploadedImagesToRestore = cleaned.uploadedImages.filter(
+              (img: any) => img && typeof img.fileName === "string" && typeof img.base64Data === "string"
+            );
+          }
+        } else if (cleaned && typeof cleaned === "object" && (Array.isArray(cleaned.products) || Array.isArray(cleaned.sales) || Array.isArray(cleaned.users) || cleaned.settings)) {
+          // Graceful fallback: single-tenant JSON backup uploaded here
+          const singleTenant = validateTenantId(cleaned?.settings?.tenantId, DEFAULT_TENANT_ID);
+          const singleBType = validateBusinessType(cleaned?.settings?.businessType, "RETAIL");
+          partitionsToRestore = [{ tenantId: singleTenant, businessType: singleBType, store: cleaned }];
+        } else {
+          return res.status(400).json({
+            success: false,
+            error: "Muundo wa faili la JSON si sahihi. Hakikisha ni faili la backup ya Nexus POS.",
+          });
+        }
+      }
+
+      if (partitionsToRestore.length === 0) {
+        return res.status(400).json({
+          success: false,
+          error: "Faili hili halina taarifa zozote za biashara za kurejesha.",
+        });
+      }
+
+      // Automatic safety snapshot before applying full-system restore
+      let safetySnapshotFile: string | null = null;
+      try {
+        const pre = await runFullSystemBackup("PRE_RESTORE");
+        safetySnapshotFile = pre.filename;
+      } catch (snapErr: any) {
+        console.warn("[SystemRestore] Pre-restore safety snapshot warning:", snapErr?.message);
+      }
+
+      let restoredPartitions = 0;
+      let totalProducts = 0;
+      let totalSales = 0;
+      let totalCustomers = 0;
+      let totalUsers = 0;
+      let restoredImagesCount = 0;
+      const restoredTenants = new Set<string>();
+
+      for (const part of partitionsToRestore) {
+        const safeTenant = validateTenantId(part.tenantId, DEFAULT_TENANT_ID);
+        const safeBType = validateBusinessType(part.businessType, "RETAIL");
+        const cleanStore = stripDangerousKeysDeep(part.store);
+        const sanitized = sanitizeServerStore(cleanStore, safeBType, safeTenant);
+
+        await writePartitionFileAtomic(safeBType, safeTenant, sanitized);
+        if (isMySQLConnected()) {
+          await saveStoreToMySQL(sanitized, safeBType, { syncRelational: true, tenantId: safeTenant }).catch((e) => {
+            console.warn(`[SystemRestore] MySQL sync warning for ${safeTenant}/${safeBType}:`, e?.message);
+          });
+        }
+
+        restoredPartitions++;
+        restoredTenants.add(safeTenant);
+        totalProducts += Array.isArray(sanitized.products) ? sanitized.products.length : 0;
+        totalSales += Array.isArray(sanitized.sales) ? sanitized.sales.length : 0;
+        totalCustomers += Array.isArray(sanitized.customers) ? sanitized.customers.length : 0;
+        totalUsers += Array.isArray(sanitized.users) ? sanitized.users.length : 0;
+      }
+
+      // Safely restore all uploaded product/store images back to public/uploads/
+      if (uploadedImagesToRestore.length > 0) {
+        await fs.promises.mkdir(UPLOADS_DIR, { recursive: true });
+        for (const img of uploadedImagesToRestore) {
+          const targetPath = resolveSafeUploadImagePath(img.fileName);
+          if (!targetPath) continue;
+          try {
+            const cleanB64 = String(img.base64Data).replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, "");
+            const buf = Buffer.from(cleanB64, "base64");
+            if (buf.length === 0 || buf.length > MAX_BACKUP_IMAGE_BYTES) continue;
+            await fs.promises.writeFile(targetPath, buf);
+            restoredImagesCount++;
+          } catch {}
+        }
+      }
+
+      if (platformSettingsToRestore && typeof platformSettingsToRestore === "object") {
+        const cleanPlatform = stripDangerousKeysDeep(platformSettingsToRestore);
+        await writeJsonAtomic(SETTINGS_FILE, cleanPlatform);
+        settingsCache.clear();
+      }
+
+      if (Array.isArray(transactionsToRestore)) {
+        await writeJsonAtomic(TRANSACTIONS_FILE, stripDangerousKeysDeep(transactionsToRestore));
+      }
+
+      if (Array.isArray(visitorLogsToRestore)) {
+        await writeJsonAtomic(VISITOR_LOGS_FILE, stripDangerousKeysDeep(visitorLogsToRestore));
+      }
+
+      storeCache.clear();
+      dbStatusCache.clear();
+      broadcastUpdate({
+        type: "store_updated",
+        subType: "full_system_restored",
+      });
+
+      const files = await listSavedSystemBackups();
+
+      res.json({
+        success: true,
+        safetySnapshotFile,
+        files,
+        summary: {
+          tenantsCount: restoredTenants.size,
+          partitionsCount: restoredPartitions,
+          totalProducts,
+          totalSales,
+          totalCustomers,
+          totalUsers,
+          restoredImagesCount,
+          platformSettingsRestored: Boolean(platformSettingsToRestore),
+          transactionsRestored: Array.isArray(transactionsToRestore) ? transactionsToRestore.length : 0,
+        },
+        message: `Database ya mfumo mzima imerejeshwa kikamilifu (${restoredTenants.size} biashara, ${restoredPartitions} partitions, picha ${restoredImagesCount})! Nakala ya tahadhari ilihifadhiwa kabla ya kurejesha.`,
+      });
+    } catch (e: any) {
+      console.error("[SystemRestore] Restore failed:", e);
+      res.status(500).json({ success: false, error: e?.message || "Imeshindwa kurejesha database ya mfumo mzima." });
+    }
+  });
+
   // Registration Step 1: Send 6-digit Email OTP before creating a new business account
   app.post("/api/auth/register/send-otp", async (req, res) => {
     res.setHeader("Content-Type", "application/json");
@@ -7157,11 +8479,46 @@ async function startServer() {
         return res.status(401).json({ success: false, error: "Invalid username or password" });
       }
 
-      if (matches.length > 1 && !requestedTenant) {
+      // Deduplicate leaked "default" ghost copies when a matching real ten_* business exists
+      let effectiveMatches = matches;
+      const realTenantMatches = matches.filter((m) => m.tenantId !== DEFAULT_TENANT_ID);
+      if (realTenantMatches.length > 0 && matches.some((m) => m.tenantId === DEFAULT_TENANT_ID)) {
+        let foundLeakedDefaultGhost = false;
+        effectiveMatches = matches.filter((m) => {
+          if (m.tenantId !== DEFAULT_TENANT_ID) return true;
+          const roleUpper = String(m.safeUser?.role || "").toUpperCase();
+          const uname = String(m.username || "").toLowerCase().trim();
+          if (roleUpper === "VENDOR" || uname === "vendor") return true;
+          const isMasterAdmin =
+            roleUpper === "ADMIN" &&
+            uname === "admin" &&
+            !m.safeUser?.businessName &&
+            !m.safeUser?.userSubscription;
+          if (isMasterAdmin) return true;
+
+          const isGhostOfRealTenant = realTenantMatches.some((rt) => {
+            const sameUserId = Boolean(m.safeUser?.id && rt.safeUser?.id && String(m.safeUser.id) === String(rt.safeUser.id));
+            const sameBizAndOwner =
+              m.businessName.trim().toLowerCase() === rt.businessName.trim().toLowerCase() &&
+              m.ownerName.trim().toLowerCase() === rt.ownerName.trim().toLowerCase();
+            return sameUserId || sameBizAndOwner;
+          });
+          if (isGhostOfRealTenant) {
+            foundLeakedDefaultGhost = true;
+            return false;
+          }
+          return true;
+        });
+        if (foundLeakedDefaultGhost) {
+          void cleanupLeakedTenantUsersFromDefault().catch(() => {});
+        }
+      }
+
+      if (effectiveMatches.length > 1 && !requestedTenant) {
         return res.json({
           success: false,
           requireTenantSelection: true,
-          tenantMatches: matches.map((m) => ({
+          tenantMatches: effectiveMatches.map((m) => ({
             tenantId: m.tenantId,
             businessType: m.businessType,
             businessName: m.businessName,
@@ -7171,7 +8528,7 @@ async function startServer() {
         });
       }
 
-      const chosen = matches[0];
+      const chosen = effectiveMatches[0];
       const token = issueSessionToken(chosen.safeUser, chosen.tenantId);
       setSessionCookie(req, res, token);
       return res.json({
@@ -7590,6 +8947,11 @@ async function startServer() {
         console.warn("[HTTPS] Could not start secondary HTTPS listener on port 3443:", sslErr.message);
       }
     }
+
+    // Automatically purge any previously leaked ten_* user copies from default partitions on startup
+    setTimeout(() => {
+      void cleanupLeakedTenantUsersFromDefault().catch(() => {});
+    }, 2500).unref();
   }
 
   let shuttingDown = false;

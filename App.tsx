@@ -45,6 +45,7 @@ const Branches = lazyWithRetry(() => import('./pages/Branches'), 'branches');
 import { NexusLanding } from './pages/NexusLanding';
 import { BranchModal } from './components/BranchModal';
 import { SubscriptionPaymentModal } from './components/SubscriptionPaymentModal';
+import { GoogleDriveAutoBackupRunner } from './components/GoogleDriveAutoBackupRunner';
 
 const AppContent: React.FC = () => {
   const { 
@@ -724,6 +725,8 @@ const AppContent: React.FC = () => {
           }}
           defaultPlan={pendingSubscriptionPlan}
         />
+        {/* Background Automatic Google Drive Backup Scheduler (Vendor Only, Active Token Only) */}
+        <GoogleDriveAutoBackupRunner />
       </div>
     </LicenseGate>
   );

@@ -1542,6 +1542,16 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   // Synchronize state changes to localStorage and backend server with debounced coalescing
   useEffect(() => {
+    // CRITICAL MULTI-TENANT GUARD: Never persist or push store state when logged out.
+    // Otherwise logging out of a real tenant (ten_*) would leak that tenant's users/settings into "default"!
+    if (!user) return;
+
+    const currentTenant = user.tenantId || activeTenantIdRef.current || 'default';
+    // Refuse to write if in-memory settings belong to a different tenant than the active session
+    if (settings?.tenantId && settings.tenantId !== currentTenant) {
+      return;
+    }
+
     const dataToSave = {
       users,
       products,
@@ -1569,11 +1579,11 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
     // 1. Debounced localStorage write (prevents blocking UI thread on every keystroke/click)
     const localSaveId = setTimeout(() => {
-      persistToLocalStorage(dataToSave, currentBType);
+      persistToLocalStorage(dataToSave, currentBType, currentTenant);
     }, 250);
 
     const handlePageHide = () => {
-      persistToLocalStorage(dataToSave, currentBType);
+      persistToLocalStorage(dataToSave, currentBType, currentTenant);
     };
     window.addEventListener('pagehide', handlePageHide);
 
@@ -1588,7 +1598,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     const controller = new AbortController();
     const debounceId = setTimeout(async () => {
       if (isHydratingPartitionRef.current) return;
-      const currentTenant = activeTenantIdRef.current || 'default';
+      if (activeTenantIdRef.current && activeTenantIdRef.current !== currentTenant) return;
       const cleanStore = sanitizeStoreForBusinessType(dataToSave, currentBType);
       const dataStr = JSON.stringify(cleanStore);
       if (dataStr === lastSyncedDataRef.current && !readSyncMeta(currentTenant, currentBType).dirty) {
@@ -1596,7 +1606,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       }
 
       const isOfflineNow = typeof navigator !== 'undefined' && !navigator.onLine;
-      const missingAuthToken = currentTenant !== 'default' && !getSessionToken();
+      const missingAuthToken = !getSessionToken();
 
       if (isOfflineNow || missingAuthToken) {
         const nextMeta = markOfflineDirty(currentTenant, currentBType);
@@ -1663,6 +1673,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       controller.abort();
     };
   }, [
+    user,
     isLoading,
     users,
     products,
@@ -2023,13 +2034,14 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       return login(username, password, chosenBusinessType);
   };
 
-  const logout = (force: boolean = false) => {
-      if (!force && user) {
-          logAction('AUTH', `User logged out: ${user.username}`, user);
-      }
+  const logout = (_force: boolean = false) => {
+      // Do not mutate store state (e.g. logs) while tearing down the session; combined with
+      // the !user guard in the auto-save effect, no post-logout sync can ever write into "default".
       isHydratingPartitionRef.current = false;
       branchEditedSinceSyncRef.current = false;
       pendingDeletedUserIdsRef.current.clear();
+      lastSyncedDataRef.current = '';
+      storeEtagRef.current = null;
       setSessionToken(null);
       setNeedsReauthToSync(false);
       activeTenantIdRef.current = 'default';
@@ -2767,24 +2779,26 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       const isVendorUser = user?.role === UserRole.VENDOR || user?.username === 'vendor';
 
       if (newType !== oldType) {
-          // 1. Immediately persist current state to oldType partition
-          const currentData = {
-              users, products, categories, units, sales, customers, customerComplaints, expenses, expenseCategories,
-              returns, suppliers, purchaseOrders, returnPurchaseOrders, stockAdjustments, branchTransfers,
-              employees, payrollRecords, attendanceRecords, logs, settings
-          };
-          const cleanOldData = sanitizeStoreForBusinessType(currentData, oldType as BusinessType);
-          persistToLocalStorage(cleanOldData, oldType, activeTenant);
-          
-          authFetch('/api/store?bType=' + encodeURIComponent(oldType) + '&tenantId=' + encodeURIComponent(activeTenant), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(cleanOldData)
-          }).then(res => {
-              if (!res.ok) markOfflineDirty(activeTenant, oldType);
-          }).catch(() => {
-              markOfflineDirty(activeTenant, oldType);
-          });
+          if (user) {
+              // 1. Immediately persist current state to oldType partition (authenticated sessions only)
+              const currentData = {
+                  users, products, categories, units, sales, customers, customerComplaints, expenses, expenseCategories,
+                  returns, suppliers, purchaseOrders, returnPurchaseOrders, stockAdjustments, branchTransfers,
+                  employees, payrollRecords, attendanceRecords, logs, settings
+              };
+              const cleanOldData = sanitizeStoreForBusinessType(currentData, oldType as BusinessType);
+              persistToLocalStorage(cleanOldData, oldType, activeTenant);
+              
+              authFetch('/api/store?bType=' + encodeURIComponent(oldType) + '&tenantId=' + encodeURIComponent(activeTenant), {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(cleanOldData)
+              }).then(res => {
+                  if (!res.ok) markOfflineDirty(activeTenant, oldType);
+              }).catch(() => {
+                  markOfflineDirty(activeTenant, oldType);
+              });
+          }
 
           // 2. Load fresh isolated data for the new business type within this tenant
           activeBusinessTypeRef.current = newType;
