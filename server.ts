@@ -696,7 +696,7 @@ async function startServer() {
           const ownMgr = String(ownerAdmin?.name || ownerAdmin?.username || "").trim();
 
           let changed = false;
-          const repairedBranches = rawBranches.map((b: any) => {
+          const repairedBranchesRaw = rawBranches.map((b: any) => {
             if (!b || typeof b !== "object" || !b.isMain || b.id !== "branch_main") return b;
             let nextB = { ...b, tenantId: part.tenantId };
             const curAddr = normVal(b.address);
@@ -727,13 +727,24 @@ async function startServer() {
             return nextB;
           });
 
+          const recovery = recoverBranchesFromStoreData(
+            repairedBranchesRaw,
+            store,
+            part.tenantId,
+            ownerAdmin,
+            st
+          );
+          if (recovery.repaired) {
+            changed = true;
+          }
+
           if (changed) {
             const updatedStore = {
               ...store,
               settings: {
                 ...st,
                 tenantId: part.tenantId,
-                branches: repairedBranches,
+                branches: recovery.branches,
               },
             };
             const sanitizedTenant = sanitizeServerStore(updatedStore, part.businessType, part.tenantId);
@@ -742,7 +753,7 @@ async function startServer() {
               writePartitionFileAtomic(part.businessType, part.tenantId, sanitizedTenant),
               isMySQLConnected() ? saveStoreSnapshotToMySQL(sanitizedTenant, part.businessType, part.tenantId).catch(() => false) : Promise.resolve(false),
             ]);
-            console.log(`[TenantIsolation] Repaired polluted default main branch fields for ${part.tenantId}/${part.businessType}.`);
+            console.log(`[TenantIsolation] Repaired/recovered branches for ${part.tenantId}/${part.businessType}.`);
           }
         }
       } finally {
@@ -1302,19 +1313,16 @@ async function startServer() {
       ? existingSettings.branches.filter((b: any) => {
           if (!b || typeof b !== "object" || !b.id) return false;
           const explicitBranchTenant = typeof b.tenantId === "string" ? b.tenantId.trim() : "";
-          // Reject any branch explicitly stamped with a foreign tenantId
+          // Reject any branch explicitly stamped with a foreign tenantId.
+          // Keep legacy untagged branches already stored inside this tenant's own isolated partition and stamp them.
           if (explicitBranchTenant && explicitBranchTenant !== safeTenant) {
-            return false;
-          }
-          // For non-default tenants, reject untagged branches (even legacy branch_main) to prevent cross-tenant leakage
-          if (safeTenant !== DEFAULT_TENANT_ID && !explicitBranchTenant) {
             return false;
           }
           return true;
         }).map((b: any) => ({ ...b, tenantId: safeTenant }))
       : [];
 
-    const effectiveBranches = rawBranches.length > 0
+    const seededBranches = rawBranches.length > 0
       ? rawBranches
       : createDefaultTenantBranches({
           tenantId: safeTenant,
@@ -1324,6 +1332,14 @@ async function startServer() {
           address: existingSettings.storeAddress || ownerAdmin?.address,
           managerName: ownerAdmin?.name || ownerAdmin?.username,
         });
+
+    const effectiveBranches = recoverBranchesFromStoreData(
+      seededBranches,
+      data,
+      safeTenant,
+      ownerAdmin,
+      existingSettings
+    ).branches;
 
     const requestedActiveBranchId = String(existingSettings.activeBranchId || "").trim();
     const effectiveActiveBranchId = effectiveBranches.some((b: any) => b.id === requestedActiveBranchId)
@@ -1351,6 +1367,156 @@ async function startServer() {
   function getDefaultMainBranchId(tenantId: string): string {
     const safeTenant = validateTenantId(tenantId, DEFAULT_TENANT_ID);
     return safeTenant === DEFAULT_TENANT_ID ? "branch_main" : `branch_main_${safeTenant}`;
+  }
+
+  function recoverBranchesFromStoreData(
+    baseBranches: any[],
+    storeData: any,
+    safeTenant: string,
+    ownerAdmin: any,
+    existingSettings: any
+  ): { branches: any[]; repaired: boolean } {
+    const result: any[] = Array.isArray(baseBranches)
+      ? baseBranches.filter((b: any) => b && typeof b === "object" && b.id).map((b: any) => ({ ...b, tenantId: safeTenant }))
+      : [];
+    const seenIds = new Set<string>(result.map((b: any) => String(b.id || "").trim()).filter(Boolean));
+    let repaired = false;
+
+    const recordCollections = [
+      "products",
+      "categories",
+      "sales",
+      "customers",
+      "expenses",
+      "returns",
+      "suppliers",
+      "purchaseOrders",
+      "returnPurchaseOrders",
+      "stockAdjustments",
+      "employees",
+      "payrollRecords",
+      "attendanceRecords",
+      "customerComplaints",
+      "logs",
+    ];
+
+    const branchMetaMap = new Map<string, { name: string; count: number }>();
+    const recordBranchHit = (rawId: any, rawName?: any) => {
+      const bid = typeof rawId === "string" ? rawId.trim() : "";
+      if (!bid) return;
+      const existing = branchMetaMap.get(bid) || { name: "", count: 0 };
+      existing.count += 1;
+      const cleanName = typeof rawName === "string" ? rawName.trim() : "";
+      if (cleanName && !existing.name) {
+        existing.name = cleanName;
+      }
+      branchMetaMap.set(bid, existing);
+    };
+
+    if (storeData && typeof storeData === "object") {
+      for (const col of recordCollections) {
+        const list = storeData[col];
+        if (!Array.isArray(list)) continue;
+        for (const item of list) {
+          if (item && typeof item === "object") {
+            recordBranchHit(item.branchId, item.branchName);
+          }
+        }
+      }
+      if (Array.isArray(storeData.branchTransfers)) {
+        for (const tr of storeData.branchTransfers) {
+          if (!tr || typeof tr !== "object") continue;
+          recordBranchHit(tr.fromBranchId, tr.fromBranchName);
+          recordBranchHit(tr.toBranchId, tr.toBranchName);
+        }
+      }
+      if (Array.isArray(storeData.users)) {
+        for (const u of storeData.users) {
+          if (!u || typeof u !== "object") continue;
+          recordBranchHit(u.branchId, u.branchName);
+          if (Array.isArray(u.allowedBranchIds)) {
+            for (const abId of u.allowedBranchIds) {
+              recordBranchHit(abId);
+            }
+          }
+        }
+      }
+    }
+
+    const legacyMainStats = branchMetaMap.get("branch_main");
+    const newStyleMainId = getDefaultMainBranchId(safeTenant);
+    const newStyleMainStats = branchMetaMap.get(newStyleMainId);
+    if (
+      safeTenant !== DEFAULT_TENANT_ID &&
+      legacyMainStats &&
+      legacyMainStats.count > 0 &&
+      !seenIds.has("branch_main")
+    ) {
+      const syntheticMainIdx = result.findIndex((b: any) => b.id === newStyleMainId && b.isMain);
+      if (syntheticMainIdx >= 0 && (!newStyleMainStats || newStyleMainStats.count === 0)) {
+        result[syntheticMainIdx] = {
+          ...result[syntheticMainIdx],
+          id: "branch_main",
+          tenantId: safeTenant,
+          ...(legacyMainStats.name && (!result[syntheticMainIdx].name || result[syntheticMainIdx].name === "Tawi Kuu (Headquarters)")
+            ? { name: legacyMainStats.name }
+            : {}),
+        };
+        seenIds.delete(newStyleMainId);
+        seenIds.add("branch_main");
+        repaired = true;
+      } else {
+        result.unshift({
+          id: "branch_main",
+          tenantId: safeTenant,
+          name:
+            legacyMainStats.name ||
+            (existingSettings?.storeName || ownerAdmin?.businessName
+              ? `${existingSettings.storeName || ownerAdmin.businessName} (Tawi Kuu)`
+              : "Tawi Kuu (Headquarters)"),
+          code: "BR-01",
+          phone: String(existingSettings?.storePhone || ownerAdmin?.phone || ""),
+          email: String(existingSettings?.storeEmail || ownerAdmin?.email || ""),
+          address: String(existingSettings?.storeAddress || ownerAdmin?.address || ""),
+          managerName: String(ownerAdmin?.name || ownerAdmin?.username || "Meneja Mkuu"),
+          isMain: result.every((b: any) => !b.isMain),
+          status: "ACTIVE",
+          createdAt: "2026-01-01T00:00:00.000Z",
+        });
+        seenIds.add("branch_main");
+        repaired = true;
+      }
+    }
+
+    let nextCodeNum = result.length + 1;
+    for (const [bid, meta] of branchMetaMap.entries()) {
+      if (seenIds.has(bid)) continue;
+      if (meta.count <= 0) continue;
+      if (bid === newStyleMainId && seenIds.has("branch_main")) continue;
+      const fallbackName =
+        meta.name ||
+        (bid === "branch_main"
+          ? "Tawi Kuu (Headquarters)"
+          : `Tawi ${nextCodeNum}`);
+      result.push({
+        id: bid,
+        tenantId: safeTenant,
+        name: fallbackName,
+        code: `BR-${String(nextCodeNum).padStart(2, "0")}`,
+        phone: String(existingSettings?.storePhone || ownerAdmin?.phone || ""),
+        email: String(existingSettings?.storeEmail || ownerAdmin?.email || ""),
+        address: String(existingSettings?.storeAddress || ownerAdmin?.address || ""),
+        managerName: String(ownerAdmin?.name || ownerAdmin?.username || "Meneja Mkuu"),
+        isMain: false,
+        status: "ACTIVE",
+        createdAt: new Date().toISOString(),
+      });
+      seenIds.add(bid);
+      nextCodeNum += 1;
+      repaired = true;
+    }
+
+    return { branches: result, repaired };
   }
 
   function createDefaultTenantBranches(opts: {
@@ -1514,16 +1680,14 @@ async function startServer() {
         // Reject any branch explicitly stamped with another tenantId
         if (explicitTenant && explicitTenant !== safeTarget) return false;
 
-        // Strictly reject untagged branches (including branch_main) for any non-default tenant
-        if (safeTarget !== DEFAULT_TENANT_ID && !explicitTenant) return false;
-
         // Reject any branch ID known to belong to another tenant
         if (bid !== "branch_main" && foreignBranchIds.has(bid) && !existingIds.has(bid)) {
           return false;
         }
 
-        // For untagged non-default branches coming from stale default client state, only allow if it already belongs to this tenant
-        if (!explicitTenant && bid !== "branch_main" && !existingIds.has(bid)) {
+        // For untagged branches coming from stale client state, allow only if already owned by this tenant
+        // (or legacy branch_main on default tenant).
+        if (!explicitTenant && !existingIds.has(bid) && !(safeTarget === DEFAULT_TENANT_ID && bid === "branch_main")) {
           return false;
         }
 
@@ -1540,8 +1704,19 @@ async function startServer() {
     const hasExisting = Array.isArray(existingBranches) && existingBranches.length > 0;
     if (allowExplicitOverwrite && hasIncoming) return incomingBranches;
     if (!hasIncoming) return hasExisting ? existingBranches : undefined;
-    if (hasExisting && isUntouchedDefaultBranches(incomingBranches) && !isUntouchedDefaultBranches(existingBranches)) {
+    if (!hasExisting) return incomingBranches;
+    if (isUntouchedDefaultBranches(incomingBranches) && !isUntouchedDefaultBranches(existingBranches)) {
       return existingBranches;
+    }
+    if (existingBranches.length > incomingBranches.length && !allowExplicitOverwrite) {
+      const merged = [...existingBranches];
+      const existingIds = new Set(existingBranches.map((b: any) => b?.id).filter(Boolean));
+      for (const inc of incomingBranches) {
+        if (inc?.id && !existingIds.has(inc.id)) {
+          merged.push(inc);
+        }
+      }
+      return merged;
     }
     return incomingBranches;
   }
@@ -4606,7 +4781,6 @@ async function startServer() {
               if (!b || typeof b !== "object" || !b.id) return false;
               const bt = typeof b.tenantId === "string" ? b.tenantId.trim() : "";
               if (bt && bt !== tenantId) return false;
-              if (tenantId !== DEFAULT_TENANT_ID && !bt) return false;
               return true;
             })
           : [];
@@ -10271,7 +10445,6 @@ async function startServer() {
                       if (!b || typeof b !== "object" || !b.id) return false;
                       const bt = typeof b.tenantId === "string" ? b.tenantId.trim() : "";
                       if (bt && bt !== resolvedTenantId) return false;
-                      if (resolvedTenantId !== DEFAULT_TENANT_ID && !bt) return false;
                       return true;
                     })
                     .map((b: any) => ({ ...b, tenantId: resolvedTenantId }))
@@ -10655,7 +10828,6 @@ async function startServer() {
                     if (!b || typeof b !== "object" || !b.id) return false;
                     const bt = typeof b.tenantId === "string" ? b.tenantId.trim() : "";
                     if (bt && bt !== resolvedTenantId) return false;
-                    if (resolvedTenantId !== DEFAULT_TENANT_ID && !bt) return false;
                     return true;
                   })
                   .map((b: any) => ({ ...b, tenantId: resolvedTenantId }))

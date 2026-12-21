@@ -376,16 +376,21 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       return clean && clean !== 'default' ? `branch_main_${clean}` : 'branch_main';
   };
 
-  const filterBranchesForTenant = (raw: any, targetTenant: string): Branch[] => {
+  const filterBranchesForTenant = (
+    raw: any,
+    targetTenant: string,
+    options?: { allowUntagged?: boolean }
+  ): Branch[] => {
       if (!Array.isArray(raw)) return [];
       const cleanTarget = (targetTenant || 'default').trim() || 'default';
+      const allowUntagged = Boolean(options?.allowUntagged);
       return raw
           .filter((b: any) => {
               if (!b || typeof b !== 'object' || !b.id) return false;
               const bt = typeof b.tenantId === 'string' ? b.tenantId.trim() : '';
               if (bt && bt !== cleanTarget) return false;
-              // Never accept untagged branches (even legacy branch_main) for non-default tenants
-              if (cleanTarget !== 'default' && !bt) return false;
+              // Reject untagged branches only when reading unverified/cross-tenant state
+              if (cleanTarget !== 'default' && !bt && !allowUntagged) return false;
               return true;
           })
           .map((b: any) => ({ ...b, tenantId: cleanTarget }));
@@ -493,7 +498,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       } catch {}
 
       const filterBootBranches = (raw: any, targetTenant: string): Branch[] =>
-        filterBranchesForTenant(raw, targetTenant);
+        filterBranchesForTenant(raw, targetTenant, { allowUntagged: true });
 
       const makeBootFallbackBranches = (targetTenant: string, srcSettings: Partial<SystemSettings>): Branch[] => [
         {
@@ -688,7 +693,8 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const branches: Branch[] = useMemo(() => {
     const activeOwnerTenant = user?.tenantId || activeTenantIdRef.current || settings.tenantId || 'default';
     if (Array.isArray(settings.branches) && settings.branches.length > 0) {
-      const scoped = filterBranchesForTenant(settings.branches, activeOwnerTenant);
+      const settingsBelongsToOwner = (settings.tenantId || 'default') === activeOwnerTenant;
+      const scoped = filterBranchesForTenant(settings.branches, activeOwnerTenant, { allowUntagged: settingsBelongsToOwner });
       if (scoped.length > 0) {
         return scoped;
       }
@@ -922,9 +928,9 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             }
           : prev;
 
-        const cleanIncomingBranches = filterBranchesForTenant(incoming.branches, incomingTenantId);
+        const cleanIncomingBranches = filterBranchesForTenant(incoming.branches, incomingTenantId, { allowUntagged: true });
         const cleanPrevBranches = !isSwitchingTenant
-          ? filterBranchesForTenant(prev.branches, incomingTenantId)
+          ? filterBranchesForTenant(prev.branches, incomingTenantId, { allowUntagged: true })
           : [];
         const fallbackTenantBranch: Branch[] = [
           {
@@ -2222,7 +2228,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                         defaultTrialDays: settings.defaultTrialDays,
                       }
                     : settings;
-                  const serverBranches: Branch[] = filterBranchesForTenant(data.branches, resolvedTenantId);
+                  const serverBranches: Branch[] = filterBranchesForTenant(data.branches, resolvedTenantId, { allowUntagged: true });
                   const fallbackOwnerBranch: Branch[] = [
                     {
                       id: getDefaultMainBranchId(resolvedTenantId),
@@ -2238,7 +2244,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                       createdAt: new Date().toISOString(),
                     },
                   ];
-                  const cachedTenantBranches = filterBranchesForTenant(tenantSettingsObj.branches, resolvedTenantId);
+                  const cachedTenantBranches = filterBranchesForTenant(tenantSettingsObj.branches, resolvedTenantId, { allowUntagged: tenantSettingsObj.tenantId === resolvedTenantId });
                   const safeLoginBranches =
                     serverBranches.length > 0
                       ? serverBranches
@@ -2391,8 +2397,8 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               createdAt: new Date().toISOString(),
             },
           ];
-          const cachedOfflineTenantBranches = filterBranchesForTenant(tenantSettingsObj.branches, resolvedTenantId);
-          const currentOfflineBranches = !tenantChanged ? filterBranchesForTenant(settings.branches, resolvedTenantId) : [];
+          const cachedOfflineTenantBranches = filterBranchesForTenant(tenantSettingsObj.branches, resolvedTenantId, { allowUntagged: tenantSettingsObj.tenantId === resolvedTenantId });
+          const currentOfflineBranches = !tenantChanged ? filterBranchesForTenant(settings.branches, resolvedTenantId, { allowUntagged: true }) : [];
           const resolvedOfflineBranches =
             cachedOfflineTenantBranches.length > 0
               ? cachedOfflineTenantBranches
@@ -2548,7 +2554,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               defaultTrialDays: settings.defaultTrialDays,
             }
           : settings;
-        const serverGoogleBranches: Branch[] = filterBranchesForTenant(data.branches, resolvedTenantId);
+        const serverGoogleBranches: Branch[] = filterBranchesForTenant(data.branches, resolvedTenantId, { allowUntagged: true });
         const fallbackGoogleBranch: Branch[] = [
           {
             id: getDefaultMainBranchId(resolvedTenantId),
@@ -2564,7 +2570,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             createdAt: new Date().toISOString(),
           },
         ];
-        const cachedGoogleBranches = filterBranchesForTenant(tenantSettingsObj.branches, resolvedTenantId);
+        const cachedGoogleBranches = filterBranchesForTenant(tenantSettingsObj.branches, resolvedTenantId, { allowUntagged: tenantSettingsObj.tenantId === resolvedTenantId });
         const safeGoogleBranches =
           serverGoogleBranches.length > 0
             ? serverGoogleBranches
@@ -3390,7 +3396,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       const activeTenant = activeTenantIdRef.current || settings.tenantId || 'default';
       const isMasterAdmin = isMasterAdminAccount(user, activeTenant);
       const scopedBranchesForSettings = Array.isArray(newSettings.branches)
-        ? filterBranchesForTenant(newSettings.branches, activeTenant)
+        ? filterBranchesForTenant(newSettings.branches, activeTenant, { allowUntagged: (newSettings.tenantId || activeTenant) === activeTenant })
         : undefined;
       const scopedNewSettings: SystemSettings = {
         ...newSettings,
