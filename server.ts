@@ -338,22 +338,30 @@ async function startServer() {
 
   app.use("/api", (req: express.Request, _res, next) => {
     const authHeader = String(req.headers.authorization || "");
+    let resolvedUser: AuthTokenPayload | null = null;
+    let resolvedMethod: "bearer" | "cookie" | null = null;
+
     if (authHeader.toLowerCase().startsWith("bearer ")) {
       const rawToken = authHeader.slice(7).trim();
-      (req as any).authUser = verifySessionToken(rawToken);
-      (req as any).authMethod = "bearer";
-    } else {
+      const verifiedBearer = verifySessionToken(rawToken);
+      if (verifiedBearer) {
+        resolvedUser = verifiedBearer;
+        resolvedMethod = "bearer";
+      }
+    }
+
+    if (!resolvedUser) {
       const cookieToken = readSessionCookie(req);
       const verifiedCookie = cookieToken ? verifySessionToken(cookieToken) : null;
       const isMutating = !["GET", "HEAD", "OPTIONS"].includes(req.method.toUpperCase());
       if (verifiedCookie && (!isMutating || hasValidCookieCsrf(req))) {
-        (req as any).authUser = verifiedCookie;
-        (req as any).authMethod = "cookie";
-      } else {
-        (req as any).authUser = null;
-        (req as any).authMethod = null;
+        resolvedUser = verifiedCookie;
+        resolvedMethod = "cookie";
       }
     }
+
+    (req as any).authUser = resolvedUser;
+    (req as any).authMethod = resolvedMethod;
     next();
   });
 

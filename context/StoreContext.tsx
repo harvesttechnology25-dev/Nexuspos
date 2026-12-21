@@ -21,7 +21,7 @@ import {
   getDefaultAdminPermissionsForBusinessType,
   getEffectiveBusinessType
 } from '../utils/businessModules';
-import { authFetch, getSessionToken, setSessionToken } from '../services/authSession';
+import { authFetch, getSessionToken, refreshSessionToken, setSessionToken } from '../services/authSession';
 import {
   saveOfflineAuthProfile,
   verifyOfflineAuthProfiles,
@@ -783,6 +783,10 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(initialSyncMeta.lastSyncedAt);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [needsReauthToSync, setNeedsReauthToSync] = useState<boolean>(false);
+  const isOnlineRef = useRef<boolean>(isOnline);
+  const needsReauthToSyncRef = useRef<boolean>(needsReauthToSync);
+  isOnlineRef.current = isOnline;
+  needsReauthToSyncRef.current = needsReauthToSync;
   const isSyncingOfflineRef = useRef<boolean>(false);
   const isHydratingPartitionRef = useRef<boolean>(false);
   const pendingDeletedUserIdsRef = useRef<Set<string>>(new Set());
@@ -1144,7 +1148,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     const currentTenant = activeTenantIdRef.current || 'default';
     const currentBType = (activeBusinessTypeRef.current || latestStoreDataRef.current?.settings?.businessType || settings?.businessType || 'RETAIL') as BusinessType;
     const isVendorAccount = user?.role === UserRole.VENDOR || user?.username === 'vendor';
-    const requiresToken = currentTenant !== 'default' || isVendorAccount;
+    const requiresToken = true;
 
     const serverUp = await checkServerReachable();
     if (!serverUp) {
@@ -1156,6 +1160,13 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       return { success: false, message: msg };
     }
     setIsOnline(true);
+
+    if (requiresToken && !getSessionToken() && !overridePassword) {
+      const restoredToken = await refreshSessionToken();
+      if (restoredToken) {
+        setNeedsReauthToSync(false);
+      }
+    }
 
     if (requiresToken && !getSessionToken()) {
       if (overridePassword && user?.username) {
@@ -1528,7 +1539,10 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         // Never overwrite unsynced offline changes with stale server pull
         return;
       }
-      if (activeTenant !== 'default' && !getSessionToken()) return;
+      if (activeTenant !== 'default' && !getSessionToken()) {
+        const restored = await refreshSessionToken();
+        if (!restored) return;
+      }
       try {
         const storeHeaders: Record<string, string> = { 'Cache-Control': 'no-cache' };
         if (storeEtagRef.current) {
@@ -1680,51 +1694,79 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     };
   }, []);
 
-  // Online/Offline browser watcher + reconnect auto-sync loop
+  // Online/Offline browser watcher + automatic reconnect sync loop
   useEffect(() => {
-    const handleOnline = async () => {
+    let disposed = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const runReconnectCheck = async (retryOnFail = false, forceSyncAttempt = false) => {
+      if (disposed || document.visibilityState === 'hidden') return;
       const serverUp = await checkServerReachable();
-      setIsOnline(serverUp);
-      if (serverUp) {
-        const tId = activeTenantIdRef.current || 'default';
-        const bType = activeBusinessTypeRef.current || settings?.businessType || 'RETAIL';
-        if (readSyncMeta(tId, bType).dirty) {
-          syncOfflineChangesNow().catch(() => {});
+      if (disposed) return;
+
+      if (!serverUp) {
+        setIsOnline(false);
+        if (retryOnFail) {
+          if (retryTimer) clearTimeout(retryTimer);
+          retryTimer = setTimeout(() => {
+            void runReconnectCheck(false, forceSyncAttempt);
+          }, 2500);
         }
+        return;
+      }
+
+      const wasOffline = !isOnlineRef.current;
+      setIsOnline(true);
+      const tId = activeTenantIdRef.current || 'default';
+      const bType = activeBusinessTypeRef.current || 'RETAIL';
+      const meta = readSyncMeta(tId, bType);
+      if (meta.dirty && !isSyncingOfflineRef.current && (forceSyncAttempt || wasOffline || !needsReauthToSyncRef.current)) {
+        syncOfflineChangesNow().catch(() => {});
       }
     };
 
+    const handleOnline = () => {
+      void runReconnectCheck(true, true);
+    };
+
     const handleOffline = () => {
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
       setIsOnline(false);
+    };
+
+    const handleResume = () => {
+      if (document.visibilityState === 'hidden') return;
+      void runReconnectCheck(false, false);
     };
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    window.addEventListener('focus', handleResume);
+    document.addEventListener('visibilitychange', handleResume);
 
-    const probeInterval = setInterval(async () => {
+    const probeInterval = setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       const tId = activeTenantIdRef.current || 'default';
-      const bType = activeBusinessTypeRef.current || settings?.businessType || 'RETAIL';
+      const bType = activeBusinessTypeRef.current || 'RETAIL';
       const meta = readSyncMeta(tId, bType);
-      if (isOnline && !meta.dirty) return;
-
-      const serverUp = await checkServerReachable();
-      if (serverUp) {
-        setIsOnline(true);
-        if (meta.dirty && !isSyncingOfflineRef.current) {
-          syncOfflineChangesNow().catch(() => {});
-        }
-      } else {
-        setIsOnline(false);
-      }
-    }, 12000);
+      if (isOnlineRef.current && !meta.dirty) return;
+      if (isOnlineRef.current && meta.dirty && needsReauthToSyncRef.current) return;
+      void runReconnectCheck(false, false);
+    }, 6000);
 
     return () => {
+      disposed = true;
+      if (retryTimer) clearTimeout(retryTimer);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('focus', handleResume);
+      document.removeEventListener('visibilitychange', handleResume);
       clearInterval(probeInterval);
     };
-  }, [isOnline, pendingSyncCount]);
+  }, []);
   
   // Design-aligned Custom Confirmation Dialog State
   const [confirmDialog, setConfirmDialog] = useState<{
@@ -1849,7 +1891,15 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       }
 
       const isOfflineNow = typeof navigator !== 'undefined' && !navigator.onLine;
-      const missingAuthToken = !getSessionToken();
+      let missingAuthToken = !getSessionToken();
+
+      if (!isOfflineNow && missingAuthToken) {
+        const restoredToken = await refreshSessionToken();
+        if (restoredToken) {
+          missingAuthToken = false;
+          setNeedsReauthToSync(false);
+        }
+      }
 
       if (isOfflineNow || missingAuthToken) {
         const nextMeta = markOfflineDirty(currentTenant, currentBType);

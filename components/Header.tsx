@@ -105,8 +105,12 @@ export const Header: React.FC<HeaderProps> = ({ activePage, onGoToLanding }) => 
     setIsScreenMenuOpen(false);
   };
 
-  // Check MySQL Database Status
+  // Check MySQL Database Status (Vendor only)
   useEffect(() => {
+    if (!(user?.role === 'VENDOR' || user?.username === 'vendor')) {
+      setIsMySQLConnected(null);
+      return;
+    }
     let isMounted = true;
     const tenantId = user?.tenantId || settings?.tenantId || 'default';
     const bType = settings?.businessType || 'RETAIL';
@@ -129,7 +133,7 @@ export const Header: React.FC<HeaderProps> = ({ activePage, onGoToLanding }) => 
       isMounted = false;
       clearInterval(interval);
     };
-  }, [user?.tenantId, settings?.tenantId, settings?.businessType]);
+  }, [user?.role, user?.username, user?.tenantId, settings?.tenantId, settings?.businessType]);
 
   // Password Change State
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
@@ -141,12 +145,6 @@ export const Header: React.FC<HeaderProps> = ({ activePage, onGoToLanding }) => 
 
   const handleManualSyncClick = async () => {
     const sw = settings.language === 'sw';
-    if (needsReauthToSync && isOnline) {
-      setUnlockSyncError('');
-      setUnlockSyncPassword('');
-      setIsUnlockSyncOpen(true);
-      return;
-    }
     const result = await syncOfflineChangesNow();
     if (result.needsReauth) {
       setUnlockSyncError(result.message || '');
@@ -422,8 +420,8 @@ export const Header: React.FC<HeaderProps> = ({ activePage, onGoToLanding }) => 
         </div>
         )}
 
-        {/* Quick Link to Landing Website */}
-        {onGoToLanding && (
+        {/* Quick Link to Landing Website (Vendor only) */}
+        {onGoToLanding && isVendorAccount && (
           <button
             type="button"
             onClick={onGoToLanding}
@@ -518,8 +516,8 @@ export const Header: React.FC<HeaderProps> = ({ activePage, onGoToLanding }) => 
           );
         })()}
 
-        {/* MySQL Database Status Badge */}
-        {isMySQLConnected !== null && (
+        {/* MySQL Database Status Badge (Vendor only) */}
+        {isVendorAccount && isMySQLConnected !== null && (
           <div className={`hidden 2xl:flex items-center space-x-1.5 px-3 py-1 rounded-full text-[11px] font-bold border transition-colors shadow-xs ${
             isMySQLConnected 
               ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60'
@@ -534,7 +532,8 @@ export const Header: React.FC<HeaderProps> = ({ activePage, onGoToLanding }) => 
         {/* Download / Install PWA App Button (auto-hides when installed) */}
         <PWAInstallButton language={settings.language} variant="header" />
 
-        {/* Screen Fit & Zoom Controller */}
+        {/* Screen Fit & Zoom Controller (Vendor only) */}
+        {isVendorAccount && (
         <div className="relative" ref={screenMenuRef}>
           <div className="flex items-center bg-gray-100/90 dark:bg-slate-800/90 rounded-xl p-1 border border-gray-200/80 dark:border-slate-700/80 shadow-xs">
             <button
@@ -734,6 +733,7 @@ export const Header: React.FC<HeaderProps> = ({ activePage, onGoToLanding }) => 
             </div>
           )}
         </div>
+        )}
 
         {/* Dynamic greeting message */}
         <div className="text-right hidden xl:block">

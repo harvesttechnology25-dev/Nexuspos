@@ -565,15 +565,17 @@ const AppContent: React.FC = () => {
                   </div>
                 )}
                 <PWAInstallButton language={settings?.language || 'sw'} variant="mobile-header" />
-                <button
-                    onClick={() => {
-                      setViewMode('LANDING');
-                      try { sessionStorage.setItem('nexus_view_mode', 'LANDING'); } catch {}
-                    }}
-                    className="text-[11px] sm:text-xs bg-blue-600/80 hover:bg-blue-600 text-white font-bold px-2 sm:px-2.5 py-1 rounded-lg transition-colors shrink-0"
-                >
-                    {settings?.language === 'sw' ? 'Tovuti' : 'Home'}
-                </button>
+                {isVendorAccount && (
+                  <button
+                      onClick={() => {
+                        setViewMode('LANDING');
+                        try { sessionStorage.setItem('nexus_view_mode', 'LANDING'); } catch {}
+                      }}
+                      className="text-[11px] sm:text-xs bg-blue-600/80 hover:bg-blue-600 text-white font-bold px-2 sm:px-2.5 py-1 rounded-lg transition-colors shrink-0"
+                  >
+                      {settings?.language === 'sw' ? 'Tovuti' : 'Home'}
+                  </button>
+                )}
                 {user.profileImage ? (
                     <img src={user.profileImage} alt={safeUserDisplayName} className="w-8 h-8 rounded-full object-cover border border-blue-500 shadow-sm shrink-0" />
                 ) : (
