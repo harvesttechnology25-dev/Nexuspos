@@ -13,6 +13,8 @@ import { Menu, MapPin, ChevronDown, Check, Plus, LogOut } from 'lucide-react';
 import { Header } from './components/Header';
 import { HeaderAnnouncementMarquee } from './components/HeaderAnnouncementMarquee';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { SaleNotificationBell } from './components/SaleNotificationBell';
+import { SaleNotificationToast } from './components/SaleNotificationToast';
 import { lazyWithRetry, consumeRestoredPage } from './utils/lazyWithRetry';
 import { getEffectiveBusinessType, isModuleAllowedForBusinessType } from './utils/businessModules';
 
@@ -564,6 +566,7 @@ const AppContent: React.FC = () => {
                     })()}
                   </div>
                 )}
+                {!isVendorAccount && <SaleNotificationBell variant="mobile-header" />}
                 <PWAInstallButton language={settings?.language || 'sw'} variant="mobile-header" />
                 {isVendorAccount && (
                   <button
@@ -596,6 +599,12 @@ const AppContent: React.FC = () => {
                 </button>
             </div>
         </div>
+        {!isVendorAccount && (
+          <SaleNotificationToast
+            language={settings?.language || 'sw'}
+            currency="TZS"
+          />
+        )}
         {isMobileOpen && <div className="fixed inset-0 bg-black/50 z-40 lg:hidden backdrop-blur-sm transition-opacity" onClick={() => setIsMobileOpen(false)} />}
         <Sidebar activePage={activePage} setActivePage={setActivePage} isCollapsed={isSidebarCollapsed} toggleCollapse={() => setIsSidebarCollapsed(!isSidebarCollapsed)} isMobileOpen={isMobileOpen} closeMobileMenu={() => setIsMobileOpen(false)} />
         <div className={`transition-all duration-300 pt-16 lg:pt-0 ${isSidebarCollapsed ? 'lg:ml-20' : 'lg:ml-64 xl:ml-72'} h-screen max-h-screen flex flex-col overflow-hidden`}>

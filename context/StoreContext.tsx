@@ -22,6 +22,7 @@ import {
   getEffectiveBusinessType
 } from '../utils/businessModules';
 import { authFetch, getSessionToken, refreshSessionToken, setSessionToken } from '../services/authSession';
+import { notifySaleCreated } from '../services/saleNotificationService';
 import {
   saveOfflineAuthProfile,
   verifyOfflineAuthProfiles,
@@ -1637,6 +1638,23 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               );
               return;
             }
+            if (message.type === "sale_created" && message.sale) {
+              const currentTenant = activeTenantIdRef.current || 'default';
+              if (message.tenantId && message.tenantId !== currentTenant) {
+                return;
+              }
+              const liveSettings = latestStoreDataRef.current?.settings || settings;
+              void notifySaleCreated(message.sale, {
+                tenantId: currentTenant,
+                language: liveSettings?.language || 'sw',
+                currency: message.sale.currency || liveSettings?.currency || 'TZS',
+                storeName: liveSettings?.storeName,
+              });
+              if (!message.sourceClientId || message.sourceClientId !== clientIdRef.current) {
+                await triggerFetch();
+              }
+              return;
+            }
             if (message.type === "store_updated") {
               const currentTenant = activeTenantIdRef.current || 'default';
               if (message.tenantId && message.tenantId !== currentTenant) {
@@ -1698,7 +1716,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       if (pollInterval) clearInterval(pollInterval);
       if (reconnectTimer) clearTimeout(reconnectTimer);
     };
-  }, []);
+  }, [user?.id, user?.tenantId]);
 
   // Online/Offline browser watcher + automatic reconnect sync loop
   useEffect(() => {
@@ -3023,6 +3041,28 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           if (customer) updateCustomer({ ...customer, totalSpent: customer.totalSpent + (sale.totalAmount - (sale.refundedAmount || 0)) });
       }
       logAction('SALES', `New Sale: ${sale.id} - ${formatPrice(sale.totalAmount)}`);
+      if ((stampedSale.status || 'COMPLETED') !== 'PENDING') {
+        void notifySaleCreated(
+          {
+            id: stampedSale.id,
+            totalAmount: stampedSale.totalAmount,
+            currency: 'TZS',
+            paymentMethod: stampedSale.paymentMethod,
+            status: stampedSale.status || 'COMPLETED',
+            branchId: stampedSale.branchId,
+            branchName: stampedSale.branchName,
+            cashierName: stampedSale.cashierName,
+            itemCount: Array.isArray(stampedSale.items) ? stampedSale.items.length : 0,
+            date: stampedSale.date,
+          },
+          {
+            tenantId: activeTenantIdRef.current || settings.tenantId || 'default',
+            language: settings.language || 'sw',
+            currency: 'TZS',
+            storeName: settings.storeName,
+          }
+        );
+      }
   };
 
   const updateSale = (sale: Sale) => {
@@ -3059,6 +3099,28 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         }
     
       logAction('SALES', `Updated Sale: ${sale.id}`);
+      if (oldSale && oldSale.status === 'PENDING' && (sale.status === 'COMPLETED' || sale.status === 'DEBT')) {
+        void notifySaleCreated(
+          {
+            id: sale.id,
+            totalAmount: sale.totalAmount,
+            currency: 'TZS',
+            paymentMethod: sale.paymentMethod,
+            status: sale.status,
+            branchId: sale.branchId || activeBranch.id,
+            branchName: sale.branchName || activeBranch.name,
+            cashierName: sale.cashierName,
+            itemCount: Array.isArray(sale.items) ? sale.items.length : 0,
+            date: sale.date,
+          },
+          {
+            tenantId: activeTenantIdRef.current || settings.tenantId || 'default',
+            language: settings.language || 'sw',
+            currency: 'TZS',
+            storeName: settings.storeName,
+          }
+        );
+      }
   };
 
   const deleteSale = (id: string) => {

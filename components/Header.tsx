@@ -4,6 +4,7 @@ import { authFetch } from '../services/authSession';
 import { getEffectiveBusinessType, getBusinessModuleLabel } from '../utils/businessModules';
 import { processImageFileUpload } from '../utils/lazyWithRetry';
 import { PWAInstallButton } from './PWAInstallButton';
+import { SaleNotificationBell } from './SaleNotificationBell';
 import { Camera, Trash2, User as UserIcon, Upload, ChevronDown, LogOut, KeyRound, Database, Monitor, Maximize2, Minimize2, ZoomIn, ZoomOut, Laptop, Check, Sparkles, Crown, Smartphone, Globe, Building2, MapPin, Plus, Wifi, WifiOff, RefreshCw, UploadCloud } from 'lucide-react';
 
 interface HeaderProps {
@@ -515,6 +516,9 @@ export const Header: React.FC<HeaderProps> = ({ activePage, onGoToLanding }) => 
             </div>
           );
         })()}
+
+        {/* Real-time Sale Notification Bell (Business Accounts) */}
+        {!isVendorAccount && <SaleNotificationBell variant="header" />}
 
         {/* MySQL Database Status Badge (Vendor only) */}
         {isVendorAccount && isMySQLConnected !== null && (

@@ -767,20 +767,92 @@ async function startServer() {
     return `${prefix}_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
   }
 
-  let clients: express.Response[] = [];
+  interface SseClientEntry {
+    res: express.Response;
+    tenantId: string | null;
+    isVendor: boolean;
+  }
+
+  let clients: SseClientEntry[] = [];
 
   function broadcastUpdate(payload: Record<string, any>) {
     const message = `data: ${JSON.stringify(payload)}\n\n`;
-    const deadClients: express.Response[] = [];
+    const eventType = String(payload.type || "");
+    const targetTenant = typeof payload.tenantId === "string" && payload.tenantId.trim() ? payload.tenantId.trim() : null;
+    const isStrictlyPrivateSaleEvent = eventType === "sale_created";
+    const deadClients: SseClientEntry[] = [];
     for (const client of clients) {
+      if (isStrictlyPrivateSaleEvent) {
+        if (!targetTenant || !client.tenantId || client.tenantId !== targetTenant) {
+          continue;
+        }
+      } else if (eventType === "store_updated" && targetTenant) {
+        if (client.tenantId && !client.isVendor && client.tenantId !== targetTenant) {
+          continue;
+        }
+      }
       try {
-        client.write(message);
+        client.res.write(message);
       } catch {
         deadClients.push(client);
       }
     }
     if (deadClients.length > 0) {
       clients = clients.filter((c) => !deadClients.includes(c));
+    }
+  }
+
+  function detectAndBroadcastNewSales(params: {
+    prevSales: any;
+    nextSales: any;
+    tenantId: string;
+    businessType: string;
+    currency?: string;
+    sourceClientId?: string;
+  }) {
+    const nextList = Array.isArray(params.nextSales) ? params.nextSales : [];
+    if (nextList.length === 0) return;
+    const prevList = Array.isArray(params.prevSales) ? params.prevSales : [];
+    const prevStatusById = new Map<string, string>();
+    for (const ps of prevList) {
+      if (ps && typeof ps === "object" && ps.id !== undefined && ps.id !== null) {
+        prevStatusById.set(String(ps.id), String(ps.status || "COMPLETED").toUpperCase());
+      }
+    }
+
+    const newlyCompleted: any[] = [];
+    for (const s of nextList) {
+      if (!s || typeof s !== "object" || !s.id) continue;
+      const id = String(s.id);
+      const status = String(s.status || "COMPLETED").toUpperCase();
+      if (status === "PENDING") continue;
+      const prevStatus = prevStatusById.get(id);
+      if (prevStatus === undefined || prevStatus === "PENDING") {
+        newlyCompleted.push(s);
+      }
+    }
+
+    // Cap burst broadcasts during huge initial imports so we never spam a phone/desktop
+    const toEmit = newlyCompleted.slice(0, 5);
+    for (const s of toEmit) {
+      broadcastUpdate({
+        type: "sale_created",
+        tenantId: params.tenantId,
+        businessType: params.businessType,
+        sourceClientId: params.sourceClientId,
+        sale: {
+          id: String(s.id),
+          totalAmount: Number(s.totalAmount || 0),
+          currency: params.currency || "TZS",
+          paymentMethod: String(s.paymentMethod || ""),
+          status: String(s.status || "COMPLETED"),
+          branchId: String(s.branchId || ""),
+          branchName: String(s.branchName || ""),
+          cashierName: String(s.cashierName || ""),
+          itemCount: Array.isArray(s.items) ? s.items.length : 0,
+          date: s.date || new Date().toISOString(),
+        },
+      });
     }
   }
 
@@ -4451,6 +4523,17 @@ async function startServer() {
         sourceClientId,
         etag: cacheEntry.etag,
       });
+
+      if (existingStore && typeof existingStore === "object") {
+        detectAndBroadcastNewSales({
+          prevSales: existingStore.sales,
+          nextSales: sanitized.sales,
+          tenantId,
+          businessType: bType,
+          currency: sanitized.settings?.currency || "TZS",
+          sourceClientId,
+        });
+      }
     } catch (error: any) {
       console.error("Error writing database storage:", error);
       res.status(500).json({ error: "Failed to save database on server" });
@@ -4717,6 +4800,15 @@ async function startServer() {
         businessType: bType,
         sourceClientId,
         etag: cacheEntry.etag,
+      });
+
+      detectAndBroadcastNewSales({
+        prevSales: serverStore?.sales,
+        nextSales: sanitized.sales,
+        tenantId,
+        businessType: bType,
+        currency: sanitized.settings?.currency || "TZS",
+        sourceClientId,
       });
     } catch (error: any) {
       console.error("Error merging offline store sync:", error);
@@ -11035,19 +11127,30 @@ async function startServer() {
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("Connection", "keep-alive");
-    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("X-Accel-Buffering", "no");
+
+    const authUser: AuthTokenPayload | null = (req as any).authUser || null;
+    const entry: SseClientEntry = {
+      res,
+      tenantId: authUser ? validateTenantId(authUser.tenantId, DEFAULT_TENANT_ID) : null,
+      isVendor: isVendorSession(authUser),
+    };
 
     // Register this client
-    clients.push(res);
+    clients.push(entry);
 
     // Keep-alive heartbeat every 20 seconds
     const heartbeat = setInterval(() => {
-      res.write(`data: ${JSON.stringify({ type: "heartbeat" })}\n\n`);
+      try {
+        res.write(`data: ${JSON.stringify({ type: "heartbeat" })}\n\n`);
+      } catch {
+        clearInterval(heartbeat);
+      }
     }, 20000);
 
     req.on("close", () => {
       clearInterval(heartbeat);
-      clients = clients.filter(c => c !== res);
+      clients = clients.filter((c) => c !== entry);
     });
   });
 
@@ -11410,7 +11513,7 @@ async function startServer() {
 
     for (const client of clients) {
       try {
-        client.end();
+        client.res.end();
       } catch {
         // Ignore SSE close errors
       }
