@@ -197,6 +197,7 @@ export const DEFAULT_SETTINGS: SystemSettings = {
   branches: [
     {
       id: 'branch_main',
+      tenantId: 'default',
       name: 'Tawi Kuu (Headquarters)',
       code: 'BR-01',
       phone: '+255 754 000 000',

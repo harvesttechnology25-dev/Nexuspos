@@ -627,6 +627,116 @@ async function startServer() {
             );
           } catch {}
         }
+
+        // Also repair any non-default tenant's legacy branch_main that accidentally inherited another tenant's or default placeholder info
+        const normVal = (v: any) => String(v || "").trim().toLowerCase();
+        const placeholderPhones = new Set(["+255 754 000 000", "0754000000", "255754000000"]);
+        const placeholderEmails = new Set(["hq@nexuspos.co.tz", "contact@nexuspos.com"]);
+        const placeholderAddrs = new Set(["kariakoo, dar es salaam", "dar es salaam, tanzania", "tanzania"]);
+        const placeholderManagers = new Set(["meneja mkuu"]);
+
+        const branchProfileOwners = new Map<string, { addresses: Set<string>; phones: Set<string>; emails: Set<string>; managers: Set<string> }>();
+        const tenantStoresMeta: Array<{ part: TenantPartitionEntry; store: any }> = [];
+        for (const part of allPartitions) {
+          try {
+            const store = await loadCachedPartitionStore(part.businessType, part.tenantId);
+            if (!store || typeof store !== "object") continue;
+            tenantStoresMeta.push({ part, store });
+            const st = store.settings && typeof store.settings === "object" ? store.settings : {};
+            const ownerAdmin = Array.isArray(store.users)
+              ? store.users.find((u: any) => u && String(u.role || "").toUpperCase() === "ADMIN" && String(u.username || "").toLowerCase() !== "vendor")
+              : null;
+            const entry = branchProfileOwners.get(part.tenantId) || {
+              addresses: new Set<string>(),
+              phones: new Set<string>(),
+              emails: new Set<string>(),
+              managers: new Set<string>(),
+            };
+            const ownAddr = normVal(st.storeAddress || ownerAdmin?.address);
+            const ownPhone = normVal(st.storePhone || ownerAdmin?.phone);
+            const ownEmail = normVal(st.storeEmail || ownerAdmin?.email);
+            const ownMgr = normVal(ownerAdmin?.name || ownerAdmin?.username);
+            if (ownAddr) entry.addresses.add(ownAddr);
+            if (ownPhone) entry.phones.add(ownPhone);
+            if (ownEmail) entry.emails.add(ownEmail);
+            if (ownMgr) entry.managers.add(ownMgr);
+            branchProfileOwners.set(part.tenantId, entry);
+          } catch {}
+        }
+
+        const isForeignField = (val: string, myTenantId: string, kind: "addresses" | "phones" | "emails" | "managers") => {
+          if (!val) return false;
+          for (const [otherTenant, sets] of branchProfileOwners.entries()) {
+            if (otherTenant === myTenantId) continue;
+            if (sets[kind].has(val)) return true;
+          }
+          return false;
+        };
+
+        for (const { part, store } of tenantStoresMeta) {
+          if (part.tenantId === DEFAULT_TENANT_ID) continue;
+          const st = store.settings && typeof store.settings === "object" ? store.settings : {};
+          const rawBranches: any[] = Array.isArray(st.branches) ? st.branches : [];
+          if (rawBranches.length === 0) continue;
+          const ownerAdmin = Array.isArray(store.users)
+            ? store.users.find((u: any) => u && String(u.role || "").toUpperCase() === "ADMIN" && String(u.username || "").toLowerCase() !== "vendor")
+            : null;
+          const ownStoreName = String(st.storeName || ownerAdmin?.businessName || "").trim();
+          const ownPhone = String(st.storePhone || ownerAdmin?.phone || "").trim();
+          const ownEmail = String(st.storeEmail || ownerAdmin?.email || "").trim();
+          const ownAddr = String(st.storeAddress || ownerAdmin?.address || "").trim();
+          const ownMgr = String(ownerAdmin?.name || ownerAdmin?.username || "").trim();
+
+          let changed = false;
+          const repairedBranches = rawBranches.map((b: any) => {
+            if (!b || typeof b !== "object" || !b.isMain || b.id !== "branch_main") return b;
+            let nextB = { ...b, tenantId: part.tenantId };
+            const curAddr = normVal(b.address);
+            const curPhone = normVal(b.phone);
+            const curEmail = normVal(b.email);
+            const curMgr = normVal(b.managerName);
+
+            if (ownAddr && curAddr !== normVal(ownAddr) && (placeholderAddrs.has(curAddr) || isForeignField(curAddr, part.tenantId, "addresses"))) {
+              nextB.address = ownAddr;
+              changed = true;
+            }
+            if (ownPhone && curPhone !== normVal(ownPhone) && (placeholderPhones.has(curPhone) || isForeignField(curPhone, part.tenantId, "phones"))) {
+              nextB.phone = ownPhone;
+              changed = true;
+            }
+            if (ownEmail && curEmail !== normVal(ownEmail) && (placeholderEmails.has(curEmail) || isForeignField(curEmail, part.tenantId, "emails"))) {
+              nextB.email = ownEmail;
+              changed = true;
+            }
+            if (ownMgr && curMgr !== normVal(ownMgr) && (placeholderManagers.has(curMgr) || isForeignField(curMgr, part.tenantId, "managers"))) {
+              nextB.managerName = ownMgr;
+              changed = true;
+            }
+            if (ownStoreName && (!b.name || b.name === "Tawi Kuu (Headquarters)" || b.name === "Main Branch")) {
+              nextB.name = `${ownStoreName} (Tawi Kuu)`;
+              changed = true;
+            }
+            return nextB;
+          });
+
+          if (changed) {
+            const updatedStore = {
+              ...store,
+              settings: {
+                ...st,
+                tenantId: part.tenantId,
+                branches: repairedBranches,
+              },
+            };
+            const sanitizedTenant = sanitizeServerStore(updatedStore, part.businessType, part.tenantId);
+            storeCache.set(`store:${part.tenantId}:${part.businessType}`, sanitizedTenant, 30000);
+            await Promise.all([
+              writePartitionFileAtomic(part.businessType, part.tenantId, sanitizedTenant),
+              isMySQLConnected() ? saveStoreSnapshotToMySQL(sanitizedTenant, part.businessType, part.tenantId).catch(() => false) : Promise.resolve(false),
+            ]);
+            console.log(`[TenantIsolation] Repaired polluted default main branch fields for ${part.tenantId}/${part.businessType}.`);
+          }
+        }
       } finally {
         cleanupLeakedDefaultPromise = null;
       }
@@ -1183,8 +1293,13 @@ async function startServer() {
     const rawBranches = Array.isArray(existingSettings.branches)
       ? existingSettings.branches.filter((b: any) => {
           if (!b || typeof b !== "object" || !b.id) return false;
+          const explicitBranchTenant = typeof b.tenantId === "string" ? b.tenantId.trim() : "";
           // Reject any branch explicitly stamped with a foreign tenantId
-          if (typeof b.tenantId === "string" && b.tenantId.trim() && b.tenantId.trim() !== safeTenant) {
+          if (explicitBranchTenant && explicitBranchTenant !== safeTenant) {
+            return false;
+          }
+          // For non-default tenants, reject untagged branches (even legacy branch_main) to prevent cross-tenant leakage
+          if (safeTenant !== DEFAULT_TENANT_ID && !explicitBranchTenant) {
             return false;
           }
           return true;
@@ -1225,6 +1340,11 @@ async function startServer() {
     };
   }
 
+  function getDefaultMainBranchId(tenantId: string): string {
+    const safeTenant = validateTenantId(tenantId, DEFAULT_TENANT_ID);
+    return safeTenant === DEFAULT_TENANT_ID ? "branch_main" : `branch_main_${safeTenant}`;
+  }
+
   function createDefaultTenantBranches(opts: {
     tenantId: string;
     storeName?: string;
@@ -1234,16 +1354,17 @@ async function startServer() {
     managerName?: string;
     createdAt?: string;
   }) {
+    const safeTenant = validateTenantId(opts.tenantId, DEFAULT_TENANT_ID);
     const cleanName = String(opts.storeName || "").trim();
     return [
       {
-        id: "branch_main",
-        tenantId: opts.tenantId,
+        id: getDefaultMainBranchId(safeTenant),
+        tenantId: safeTenant,
         name: cleanName ? `${cleanName} (Tawi Kuu)` : "Tawi Kuu (Headquarters)",
         code: "BR-01",
         phone: String(opts.phone || ""),
         email: String(opts.email || ""),
-        address: String(opts.address || "Tanzania"),
+        address: String(opts.address || (safeTenant === DEFAULT_TENANT_ID ? "Tanzania" : "")),
         managerName: String(opts.managerName || "Meneja Mkuu"),
         isMain: true,
         status: "ACTIVE",
@@ -1330,7 +1451,8 @@ async function startServer() {
       address === "Kariakoo, Dar es Salaam" ||
       address === "Dar es Salaam, Tanzania" ||
       address === "Tanzania";
-    return id === "branch_main" && isDefaultName && (!code || code === "BR-01") && isDefaultAddr;
+    const isDefaultId = id === "branch_main" || id.startsWith("branch_main_");
+    return isDefaultId && isDefaultName && (!code || code === "BR-01") && isDefaultAddr;
   }
 
   async function collectForeignBranchIds(targetTenant: string): Promise<Set<string>> {
@@ -1384,12 +1506,15 @@ async function startServer() {
         // Reject any branch explicitly stamped with another tenantId
         if (explicitTenant && explicitTenant !== safeTarget) return false;
 
-        // Reject any non-default branch ID known to belong to another tenant
+        // Strictly reject untagged branches (including branch_main) for any non-default tenant
+        if (safeTarget !== DEFAULT_TENANT_ID && !explicitTenant) return false;
+
+        // Reject any branch ID known to belong to another tenant
         if (bid !== "branch_main" && foreignBranchIds.has(bid) && !existingIds.has(bid)) {
           return false;
         }
 
-        // For untagged non-default branches coming from stale client state, only allow if it already belongs to this tenant
+        // For untagged non-default branches coming from stale default client state, only allow if it already belongs to this tenant
         if (!explicitTenant && bid !== "branch_main" && !existingIds.has(bid)) {
           return false;
         }
@@ -4472,13 +4597,22 @@ async function startServer() {
           ? existingStore.settings.branches.filter((b: any) => {
               if (!b || typeof b !== "object" || !b.id) return false;
               const bt = typeof b.tenantId === "string" ? b.tenantId.trim() : "";
-              return !bt || bt === tenantId;
+              if (bt && bt !== tenantId) return false;
+              if (tenantId !== DEFAULT_TENANT_ID && !bt) return false;
+              return true;
             })
           : [];
+      const fallbackMainId = getDefaultMainBranchId(tenantId);
       const storeBranches: any[] =
         rawStoreBranches.length > 0
           ? rawStoreBranches
-          : [{ id: "branch_main", tenantId, name: existingStore.settings?.storeName || "Tawi Kuu", code: "BR-01", isMain: true, status: "ACTIVE" }];
+          : createDefaultTenantBranches({
+              tenantId,
+              storeName: existingStore.settings?.storeName,
+              phone: existingStore.settings?.storePhone,
+              email: existingStore.settings?.storeEmail,
+              address: existingStore.settings?.storeAddress,
+            });
 
       const fromBranch = storeBranches.find((b: any) => b?.id === fromBranchId);
       const toBranch = storeBranches.find((b: any) => b?.id === toBranchId);
@@ -4487,7 +4621,7 @@ async function startServer() {
       }
 
       const mainBranch = storeBranches.find((b: any) => b?.isMain) || storeBranches[0];
-      const mainBranchId = mainBranch?.id || "branch_main";
+      const mainBranchId = mainBranch?.id || fallbackMainId;
       const belongsToBranchServer = (itemBranchId: any, targetId: string) =>
         itemBranchId ? itemBranchId === targetId : targetId === mainBranchId;
 
@@ -7653,7 +7787,7 @@ async function startServer() {
         storeAddress: cleanAddress,
         businessType: safeBType,
         branches: initialTenantBranches,
-        activeBranchId: "branch_main",
+        activeBranchId: initialTenantBranches[0].id,
         defaultTrialDays: vendorTrialDays,
         subscriptionPricing: platformSettings?.subscriptionPricing || {
           monthlyFeeTZS: 30000,
@@ -10123,11 +10257,28 @@ async function startServer() {
                     store?.settings?.storeName ||
                     `Biashara (${effectiveBType})`
                   );
-              const candidateBranches = Array.isArray(store?.settings?.branches)
+              const filteredBranches = Array.isArray(store?.settings?.branches)
                 ? store.settings.branches
-                    .filter((b: any) => b && typeof b === "object" && b.id && (!b.tenantId || String(b.tenantId).trim() === resolvedTenantId))
+                    .filter((b: any) => {
+                      if (!b || typeof b !== "object" || !b.id) return false;
+                      const bt = typeof b.tenantId === "string" ? b.tenantId.trim() : "";
+                      if (bt && bt !== resolvedTenantId) return false;
+                      if (resolvedTenantId !== DEFAULT_TENANT_ID && !bt) return false;
+                      return true;
+                    })
                     .map((b: any) => ({ ...b, tenantId: resolvedTenantId }))
                 : [];
+              const candidateBranches =
+                filteredBranches.length > 0
+                  ? filteredBranches
+                  : createDefaultTenantBranches({
+                      tenantId: resolvedTenantId,
+                      storeName: found.businessName || store?.settings?.storeName,
+                      phone: store?.settings?.storePhone || found.phone,
+                      email: store?.settings?.storeEmail || found.email,
+                      address: store?.settings?.storeAddress || found.address,
+                      managerName: found.name || found.username,
+                    });
               matches.push({
                 tenantId: resolvedTenantId,
                 businessType: effectiveBType,
@@ -10136,7 +10287,11 @@ async function startServer() {
                 username: String(found.username || cleanUsername),
                 safeUser,
                 branches: candidateBranches,
-                activeBranchId: String(store?.settings?.activeBranchId || candidateBranches[0]?.id || "branch_main"),
+                activeBranchId: String(
+                  candidateBranches.some((b: any) => b.id === store?.settings?.activeBranchId)
+                    ? store?.settings?.activeBranchId
+                    : candidateBranches[0].id
+                ),
                 storeAddress: String(store?.settings?.storeAddress || found.address || ""),
               });
             }
@@ -10486,11 +10641,28 @@ async function startServer() {
                 `Biashara (${effectiveBType})`
             );
 
-            const candidateBranches = Array.isArray(storeSettings.branches)
+            const filteredGoogleBranches = Array.isArray(storeSettings.branches)
               ? storeSettings.branches
-                  .filter((b: any) => b && typeof b === "object" && b.id && (!b.tenantId || String(b.tenantId).trim() === resolvedTenantId))
+                  .filter((b: any) => {
+                    if (!b || typeof b !== "object" || !b.id) return false;
+                    const bt = typeof b.tenantId === "string" ? b.tenantId.trim() : "";
+                    if (bt && bt !== resolvedTenantId) return false;
+                    if (resolvedTenantId !== DEFAULT_TENANT_ID && !bt) return false;
+                    return true;
+                  })
                   .map((b: any) => ({ ...b, tenantId: resolvedTenantId }))
               : [];
+            const candidateBranches =
+              filteredGoogleBranches.length > 0
+                ? filteredGoogleBranches
+                : createDefaultTenantBranches({
+                    tenantId: resolvedTenantId,
+                    storeName: u.businessName || storeSettings.storeName,
+                    phone: storeSettings.storePhone || u.phone,
+                    email: storeSettings.storeEmail || u.email,
+                    address: storeSettings.storeAddress || u.address,
+                    managerName: u.name || u.username,
+                  });
 
             matches.push({
               tenantId: resolvedTenantId,
@@ -10500,7 +10672,11 @@ async function startServer() {
               username: String(u.username || ""),
               safeUser,
               branches: candidateBranches,
-              activeBranchId: String(storeSettings.activeBranchId || candidateBranches[0]?.id || "branch_main"),
+              activeBranchId: String(
+                candidateBranches.some((b: any) => b.id === storeSettings.activeBranchId)
+                  ? storeSettings.activeBranchId
+                  : candidateBranches[0].id
+              ),
               storeAddress: String(storeSettings.storeAddress || u.address || ""),
             });
           }

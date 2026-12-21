@@ -371,6 +371,26 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       return getTenantPrefix(tenantId) + bType + '_' + key;
   };
 
+  const getDefaultMainBranchId = (tenantId?: string): string => {
+      const clean = (tenantId || 'default').trim();
+      return clean && clean !== 'default' ? `branch_main_${clean}` : 'branch_main';
+  };
+
+  const filterBranchesForTenant = (raw: any, targetTenant: string): Branch[] => {
+      if (!Array.isArray(raw)) return [];
+      const cleanTarget = (targetTenant || 'default').trim() || 'default';
+      return raw
+          .filter((b: any) => {
+              if (!b || typeof b !== 'object' || !b.id) return false;
+              const bt = typeof b.tenantId === 'string' ? b.tenantId.trim() : '';
+              if (bt && bt !== cleanTarget) return false;
+              // Never accept untagged branches (even legacy branch_main) for non-default tenants
+              if (cleanTarget !== 'default' && !bt) return false;
+              return true;
+          })
+          .map((b: any) => ({ ...b, tenantId: cleanTarget }));
+  };
+
   const loadDataForType = (bType: string, tenantId?: string) => {
       const bEnum = (bType || 'RETAIL') as BusinessType;
       const isDefaultTenant = !tenantId || tenantId === 'default';
@@ -472,22 +492,12 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         }
       } catch {}
 
-      const filterBootBranches = (raw: any, targetTenant: string): Branch[] => {
-        if (!Array.isArray(raw)) return [];
-        return raw
-          .filter((b: any) => {
-            if (!b || typeof b !== 'object' || !b.id) return false;
-            const bt = typeof b.tenantId === 'string' ? b.tenantId.trim() : '';
-            if (bt && bt !== targetTenant) return false;
-            if (targetTenant !== 'default' && !bt && b.id !== 'branch_main') return false;
-            return true;
-          })
-          .map((b: any) => ({ ...b, tenantId: targetTenant }));
-      };
+      const filterBootBranches = (raw: any, targetTenant: string): Branch[] =>
+        filterBranchesForTenant(raw, targetTenant);
 
       const makeBootFallbackBranches = (targetTenant: string, srcSettings: Partial<SystemSettings>): Branch[] => [
         {
-          id: 'branch_main',
+          id: getDefaultMainBranchId(targetTenant),
           tenantId: targetTenant,
           name: (srcSettings.storeName || parsedUserObj?.businessName)
             ? `${srcSettings.storeName || parsedUserObj?.businessName} (Tawi Kuu)`
@@ -495,7 +505,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           code: 'BR-01',
           phone: srcSettings.storePhone || parsedUserObj?.phone || (targetTenant === 'default' ? '+255 754 000 000' : ''),
           email: srcSettings.storeEmail || parsedUserObj?.email || (targetTenant === 'default' ? 'hq@nexuspos.co.tz' : ''),
-          address: srcSettings.storeAddress || parsedUserObj?.address || (targetTenant === 'default' ? 'Kariakoo, Dar es Salaam' : 'Tanzania'),
+          address: srcSettings.storeAddress || parsedUserObj?.address || (targetTenant === 'default' ? 'Kariakoo, Dar es Salaam' : ''),
           managerName: parsedUserObj?.name || 'Meneja Mkuu',
           isMain: true,
           status: 'ACTIVE',
@@ -678,26 +688,20 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const branches: Branch[] = useMemo(() => {
     const activeOwnerTenant = user?.tenantId || activeTenantIdRef.current || settings.tenantId || 'default';
     if (Array.isArray(settings.branches) && settings.branches.length > 0) {
-      const scoped = settings.branches.filter((b: any) => {
-        if (!b || typeof b !== 'object' || !b.id) return false;
-        const bt = typeof b.tenantId === 'string' ? b.tenantId.trim() : '';
-        if (bt && bt !== activeOwnerTenant) return false;
-        if (activeOwnerTenant !== 'default' && !bt && b.id !== 'branch_main') return false;
-        return true;
-      });
+      const scoped = filterBranchesForTenant(settings.branches, activeOwnerTenant);
       if (scoped.length > 0) {
-        return scoped.map((b) => (b.tenantId ? b : { ...b, tenantId: activeOwnerTenant }));
+        return scoped;
       }
     }
     return [
       {
-        id: 'branch_main',
+        id: getDefaultMainBranchId(activeOwnerTenant),
         tenantId: activeOwnerTenant,
         name: settings.storeName ? `${settings.storeName} (Tawi Kuu)` : 'Tawi Kuu (Headquarters)',
         code: 'BR-01',
         phone: settings.storePhone || user?.phone || (activeOwnerTenant === 'default' ? '+255 754 000 000' : ''),
         email: settings.storeEmail || (activeOwnerTenant === 'default' ? 'hq@nexuspos.co.tz' : ''),
-        address: settings.storeAddress || user?.address || (activeOwnerTenant === 'default' ? 'Dar es Salaam, Tanzania' : 'Tanzania'),
+        address: settings.storeAddress || user?.address || (activeOwnerTenant === 'default' ? 'Dar es Salaam, Tanzania' : ''),
         managerName: user?.name || 'Meneja Mkuu',
         isMain: true,
         status: 'ACTIVE',
@@ -725,18 +729,19 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     return matched.length > 0 ? matched : [branches[0]];
   }, [branches, isBranchRestricted, userExplicitBranchIds]);
 
-  const rawActiveBranchId = settings.activeBranchId || branches[0]?.id || 'branch_main';
+  const fallbackOwnerMainId = getDefaultMainBranchId(user?.tenantId || activeTenantIdRef.current || settings.tenantId || 'default');
+  const rawActiveBranchId = settings.activeBranchId || branches[0]?.id || fallbackOwnerMainId;
   const activeBranchId = accessibleBranches.some(b => b.id === rawActiveBranchId)
     ? rawActiveBranchId
-    : (accessibleBranches[0]?.id || 'branch_main');
+    : (accessibleBranches[0]?.id || fallbackOwnerMainId);
 
   const activeBranch: Branch = useMemo(() => {
     return accessibleBranches.find(b => b.id === activeBranchId) || accessibleBranches[0] || branches[0];
   }, [accessibleBranches, branches, activeBranchId]);
 
   const mainBranchId: string = useMemo(() => {
-    return (branches.find(b => b.isMain) || branches[0])?.id || 'branch_main';
-  }, [branches]);
+    return (branches.find(b => b.isMain) || branches[0])?.id || fallbackOwnerMainId;
+  }, [branches, fallbackOwnerMainId]);
 
   const belongsToBranch = (itemBranchId: string | undefined | null, targetBranchId: string): boolean => {
     if (itemBranchId) return itemBranchId === targetBranchId;
@@ -913,31 +918,13 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             }
           : prev;
 
-        const cleanIncomingBranches = Array.isArray(incoming.branches)
-          ? incoming.branches
-              .filter((b: any) => {
-                if (!b || typeof b !== 'object' || !b.id) return false;
-                const bt = typeof b.tenantId === 'string' ? b.tenantId.trim() : '';
-                if (bt && bt !== incomingTenantId) return false;
-                if (incomingTenantId !== 'default' && !bt && b.id !== 'branch_main') return false;
-                return true;
-              })
-              .map((b: any) => ({ ...b, tenantId: incomingTenantId }))
-          : [];
-        const cleanPrevBranches = !isSwitchingTenant && Array.isArray(prev.branches)
-          ? prev.branches
-              .filter((b: any) => {
-                if (!b || typeof b !== 'object' || !b.id) return false;
-                const bt = typeof b.tenantId === 'string' ? b.tenantId.trim() : '';
-                if (bt && bt !== incomingTenantId) return false;
-                if (incomingTenantId !== 'default' && !bt && b.id !== 'branch_main') return false;
-                return true;
-              })
-              .map((b: any) => ({ ...b, tenantId: incomingTenantId }))
+        const cleanIncomingBranches = filterBranchesForTenant(incoming.branches, incomingTenantId);
+        const cleanPrevBranches = !isSwitchingTenant
+          ? filterBranchesForTenant(prev.branches, incomingTenantId)
           : [];
         const fallbackTenantBranch: Branch[] = [
           {
-            id: 'branch_main',
+            id: getDefaultMainBranchId(incomingTenantId),
             tenantId: incomingTenantId,
             name: (incoming.storeName || baseSettings.storeName)
               ? `${incoming.storeName || baseSettings.storeName} (Tawi Kuu)`
@@ -945,7 +932,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             code: 'BR-01',
             phone: incoming.storePhone || baseSettings.storePhone || '',
             email: incoming.storeEmail || baseSettings.storeEmail || '',
-            address: incoming.storeAddress || baseSettings.storeAddress || 'Tanzania',
+            address: incoming.storeAddress || baseSettings.storeAddress || (incomingTenantId === 'default' ? 'Tanzania' : ''),
             managerName: 'Meneja Mkuu',
             isMain: true,
             status: 'ACTIVE',
@@ -1108,6 +1095,15 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         setSessionToken(null);
         setUser(null);
         activeTenantIdRef.current = 'default';
+        lastPersistedSlicesRef.current = {};
+        setSettings(prev => ({
+          ...DEFAULT_SETTINGS,
+          language: prev.language,
+          platformSiteInfo: prev.platformSiteInfo,
+          subscriptionPricing: prev.subscriptionPricing,
+          defaultTrialDays: prev.defaultTrialDays,
+        }));
+        safeLocalRemove(STORAGE_PREFIX + 'settings');
         safeSessionRemove(STORAGE_PREFIX + 'user_session');
         safeLocalRemove(STORAGE_PREFIX + 'user_session');
         return false;
@@ -1366,6 +1362,15 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             setUser(null);
             setTempUser(null);
             activeTenantIdRef.current = 'default';
+            lastPersistedSlicesRef.current = {};
+            setSettings(prev => ({
+              ...DEFAULT_SETTINGS,
+              language: prev.language,
+              platformSiteInfo: prev.platformSiteInfo,
+              subscriptionPricing: prev.subscriptionPricing,
+              defaultTrialDays: prev.defaultTrialDays,
+            }));
+            safeLocalRemove(STORAGE_PREFIX + 'settings');
             safeSessionRemove(STORAGE_PREFIX + 'user_session');
             safeLocalRemove(STORAGE_PREFIX + 'user_session');
             isInitialStoreLoadedRef.current = true;
@@ -1395,6 +1400,15 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           } else {
             setUser(null);
             activeTenantIdRef.current = 'default';
+            lastPersistedSlicesRef.current = {};
+            setSettings(prev => ({
+              ...DEFAULT_SETTINGS,
+              language: prev.language,
+              platformSiteInfo: prev.platformSiteInfo,
+              subscriptionPricing: prev.subscriptionPricing,
+              defaultTrialDays: prev.defaultTrialDays,
+            }));
+            safeLocalRemove(STORAGE_PREFIX + 'settings');
             safeSessionRemove(STORAGE_PREFIX + 'user_session');
             safeLocalRemove(STORAGE_PREFIX + 'user_session');
           }
@@ -1537,6 +1551,15 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           } else {
             setUser(null);
             activeTenantIdRef.current = 'default';
+            lastPersistedSlicesRef.current = {};
+            setSettings(prev => ({
+              ...DEFAULT_SETTINGS,
+              language: prev.language,
+              platformSiteInfo: prev.platformSiteInfo,
+              subscriptionPricing: prev.subscriptionPricing,
+              defaultTrialDays: prev.defaultTrialDays,
+            }));
+            safeLocalRemove(STORAGE_PREFIX + 'settings');
             sessionStorage.removeItem(STORAGE_PREFIX + 'user_session');
             localStorage.removeItem(STORAGE_PREFIX + 'user_session');
           }
@@ -1996,8 +2019,8 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
               const prevSettingsTenant = settings.tenantId || 'default';
               const switchingTenantLocal = activeTenant !== prevSettingsTenant;
-              const safeLocalBranches = !switchingTenantLocal && Array.isArray(settings.branches)
-                ? settings.branches.filter((b: any) => b && (!b.tenantId || b.tenantId === activeTenant))
+              const safeLocalBranches = !switchingTenantLocal
+                ? filterBranchesForTenant(settings.branches, activeTenant)
                 : [];
               const hydratedSettings: SystemSettings = {
                 ...(switchingTenantLocal ? { ...DEFAULT_SETTINGS, language: settings.language, platformSiteInfo: settings.platformSiteInfo, subscriptionPricing: settings.subscriptionPricing, defaultTrialDays: settings.defaultTrialDays } : settings),
@@ -2007,13 +2030,13 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                   ? { branches: safeLocalBranches }
                   : {
                       branches: [{
-                        id: 'branch_main',
+                        id: getDefaultMainBranchId(activeTenant),
                         tenantId: activeTenant,
                         name: (!isVendorUser && u.businessName) ? `${u.businessName} (Tawi Kuu)` : 'Tawi Kuu (Headquarters)',
                         code: 'BR-01',
                         phone: u.phone || '',
                         email: (u as any).email || '',
-                        address: u.address || 'Tanzania',
+                        address: u.address || (activeTenant === 'default' ? 'Tanzania' : ''),
                         managerName: u.name || u.username || 'Meneja Mkuu',
                         isMain: true,
                         status: 'ACTIVE',
@@ -2149,31 +2172,23 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                         defaultTrialDays: settings.defaultTrialDays,
                       }
                     : settings;
-                  const serverBranches: Branch[] = Array.isArray(data.branches)
-                    ? data.branches
-                        .filter((b: any) => b && typeof b === 'object' && b.id && (!b.tenantId || b.tenantId === resolvedTenantId))
-                        .map((b: any) => ({ ...b, tenantId: resolvedTenantId }))
-                    : [];
+                  const serverBranches: Branch[] = filterBranchesForTenant(data.branches, resolvedTenantId);
                   const fallbackOwnerBranch: Branch[] = [
                     {
-                      id: 'branch_main',
+                      id: getDefaultMainBranchId(resolvedTenantId),
                       tenantId: resolvedTenantId,
                       name: (!isVendorUser && u.businessName) ? `${u.businessName} (Tawi Kuu)` : 'Tawi Kuu (Headquarters)',
                       code: 'BR-01',
                       phone: u.phone || '',
                       email: (u as any).email || tenantSettingsObj.storeEmail || '',
-                      address: data.storeAddress || u.address || 'Tanzania',
+                      address: data.storeAddress || u.address || (resolvedTenantId === 'default' ? 'Tanzania' : ''),
                       managerName: u.name || u.username || 'Meneja Mkuu',
                       isMain: true,
                       status: 'ACTIVE',
                       createdAt: new Date().toISOString(),
                     },
                   ];
-                  const cachedTenantBranches = Array.isArray(tenantSettingsObj.branches)
-                    ? tenantSettingsObj.branches
-                        .filter((b: any) => b && typeof b === 'object' && b.id && ((b.tenantId === resolvedTenantId) || (!b.tenantId && b.id === 'branch_main')))
-                        .map((b: any) => ({ ...b, tenantId: resolvedTenantId }))
-                    : [];
+                  const cachedTenantBranches = filterBranchesForTenant(tenantSettingsObj.branches, resolvedTenantId);
                   const safeLoginBranches =
                     serverBranches.length > 0
                       ? serverBranches
@@ -2209,6 +2224,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                   activeTenantIdRef.current = resolvedTenantId;
                   activeBusinessTypeRef.current = targetBType;
                   storeEtagRef.current = null;
+                  if (tenantChanged) lastPersistedSlicesRef.current = {};
                   setSettings(newSettings);
                   setUsers(prev => {
                     if (tenantChanged) {
@@ -2312,29 +2328,25 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             : settings;
           const fallbackOfflineBranches: Branch[] = [
             {
-              id: 'branch_main',
+              id: getDefaultMainBranchId(resolvedTenantId),
               tenantId: resolvedTenantId,
               name: prof.businessName ? `${prof.businessName} (Tawi Kuu)` : 'Tawi Kuu (Headquarters)',
               code: 'BR-01',
               phone: u.phone || '',
               email: (u as any).email || tenantSettingsObj.storeEmail || '',
-              address: u.address || 'Tanzania',
+              address: u.address || (resolvedTenantId === 'default' ? 'Tanzania' : ''),
               managerName: u.name || u.username || 'Meneja Mkuu',
               isMain: true,
               status: 'ACTIVE',
               createdAt: new Date().toISOString(),
             },
           ];
+          const cachedOfflineTenantBranches = filterBranchesForTenant(tenantSettingsObj.branches, resolvedTenantId);
+          const currentOfflineBranches = !tenantChanged ? filterBranchesForTenant(settings.branches, resolvedTenantId) : [];
           const resolvedOfflineBranches =
-            Array.isArray(tenantSettingsObj.branches) && tenantSettingsObj.branches.length > 0
-              ? tenantSettingsObj.branches
-                  .filter((b: any) => b && typeof b === 'object' && b.id && ((b.tenantId === resolvedTenantId) || (!b.tenantId && b.id === 'branch_main')))
-                  .map((b: any) => ({ ...b, tenantId: resolvedTenantId }))
-              : (!tenantChanged && Array.isArray(settings.branches) && settings.branches.length > 0
-                  ? settings.branches
-                      .filter((b: any) => b && typeof b === 'object' && b.id && ((b.tenantId === resolvedTenantId) || (!b.tenantId && b.id === 'branch_main')))
-                      .map((b: any) => ({ ...b, tenantId: resolvedTenantId }))
-                  : fallbackOfflineBranches);
+            cachedOfflineTenantBranches.length > 0
+              ? cachedOfflineTenantBranches
+              : currentOfflineBranches;
           const safeOfflineBranches = resolvedOfflineBranches.length > 0 ? resolvedOfflineBranches : fallbackOfflineBranches;
           const candidateOfflineBranchId = tenantSettingsObj.activeBranchId || (!tenantChanged ? settings.activeBranchId : undefined);
           const safeOfflineActiveBranchId =
@@ -2359,6 +2371,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           activeTenantIdRef.current = resolvedTenantId;
           activeBusinessTypeRef.current = targetBType;
           storeEtagRef.current = null;
+          if (tenantChanged) lastPersistedSlicesRef.current = {};
           setSessionToken(null);
           setNeedsReauthToSync(resolvedTenantId !== 'default' || isVendorUser);
           setSettings(offlineSettings);
@@ -2485,31 +2498,23 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               defaultTrialDays: settings.defaultTrialDays,
             }
           : settings;
-        const serverGoogleBranches: Branch[] = Array.isArray(data.branches)
-          ? data.branches
-              .filter((b: any) => b && typeof b === 'object' && b.id && (!b.tenantId || b.tenantId === resolvedTenantId))
-              .map((b: any) => ({ ...b, tenantId: resolvedTenantId }))
-          : [];
+        const serverGoogleBranches: Branch[] = filterBranchesForTenant(data.branches, resolvedTenantId);
         const fallbackGoogleBranch: Branch[] = [
           {
-            id: 'branch_main',
+            id: getDefaultMainBranchId(resolvedTenantId),
             tenantId: resolvedTenantId,
             name: u.businessName ? `${u.businessName} (Tawi Kuu)` : 'Tawi Kuu (Headquarters)',
             code: 'BR-01',
             phone: u.phone || '',
             email: (u as any).email || tenantSettingsObj.storeEmail || '',
-            address: data.storeAddress || u.address || 'Tanzania',
+            address: data.storeAddress || u.address || (resolvedTenantId === 'default' ? 'Tanzania' : ''),
             managerName: u.name || u.username || 'Meneja Mkuu',
             isMain: true,
             status: 'ACTIVE',
             createdAt: new Date().toISOString(),
           },
         ];
-        const cachedGoogleBranches = Array.isArray(tenantSettingsObj.branches)
-          ? tenantSettingsObj.branches
-              .filter((b: any) => b && typeof b === 'object' && b.id && ((b.tenantId === resolvedTenantId) || (!b.tenantId && b.id === 'branch_main')))
-              .map((b: any) => ({ ...b, tenantId: resolvedTenantId }))
-          : [];
+        const cachedGoogleBranches = filterBranchesForTenant(tenantSettingsObj.branches, resolvedTenantId);
         const safeGoogleBranches =
           serverGoogleBranches.length > 0
             ? serverGoogleBranches
@@ -2543,6 +2548,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         activeTenantIdRef.current = resolvedTenantId;
         activeBusinessTypeRef.current = targetBType;
         storeEtagRef.current = null;
+        if (tenantChanged) lastPersistedSlicesRef.current = {};
         setSettings(newSettings);
         setUsers(prev => {
           if (tenantChanged) {
@@ -3334,15 +3340,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       const activeTenant = activeTenantIdRef.current || settings.tenantId || 'default';
       const isMasterAdmin = isMasterAdminAccount(user, activeTenant);
       const scopedBranchesForSettings = Array.isArray(newSettings.branches)
-        ? newSettings.branches
-            .filter((b: any) => {
-              if (!b || typeof b !== 'object' || !b.id) return false;
-              const bt = typeof b.tenantId === 'string' ? b.tenantId.trim() : '';
-              if (bt && bt !== activeTenant) return false;
-              if (activeTenant !== 'default' && !bt && b.id !== 'branch_main') return false;
-              return true;
-            })
-            .map((b: any) => ({ ...b, tenantId: activeTenant }))
+        ? filterBranchesForTenant(newSettings.branches, activeTenant)
         : undefined;
       const scopedNewSettings: SystemSettings = {
         ...newSettings,
@@ -3413,6 +3411,9 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
       setSettings(scopedNewSettings);
       localStorage.setItem(STORAGE_PREFIX + 'settings', JSON.stringify(scopedNewSettings));
+      if (activeTenant !== 'default') {
+        localStorage.setItem(getTenantPrefix(activeTenant) + 'settings', JSON.stringify(scopedNewSettings));
+      }
       if (scopedNewSettings.language === 'en' || scopedNewSettings.language === 'sw') {
         localStorage.setItem(STORAGE_PREFIX + 'preferred_language', scopedNewSettings.language);
       }
@@ -3446,9 +3447,13 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           employees, payrollRecords, attendanceRecords, logs, settings: scopedNewSettings
       };
       const cleanStore = sanitizeStoreForBusinessType(currentData, oldType as BusinessType);
+      const immediateHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (branchEditedSinceSyncRef.current) {
+        immediateHeaders['X-Branch-Edited'] = '1';
+      }
       authFetch('/api/store?bType=' + encodeURIComponent(oldType) + '&tenantId=' + encodeURIComponent(activeTenant), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: immediateHeaders,
           body: JSON.stringify(cleanStore)
       }).catch(err => console.warn('Failed to post /api/store:', err));
 
@@ -3563,13 +3568,13 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                       : getDefaultAdminPermissionsForBusinessType(chosenType)
               };
 
-              const cleanRegAddress = (payload.address || '').trim() || 'Tanzania';
+              const cleanRegAddress = (payload.address || '').trim();
               const initialRegBranches: Branch[] =
                 Array.isArray(data.settings?.branches) && data.settings.branches.length > 0
                   ? data.settings.branches.map((b: any) => ({ ...b, tenantId: newTenantId, address: b.address || cleanRegAddress }))
                   : [
                       {
-                        id: 'branch_main',
+                        id: getDefaultMainBranchId(newTenantId),
                         tenantId: newTenantId,
                         name: `${payload.businessName} (Tawi Kuu)`,
                         code: 'BR-01',
@@ -3594,11 +3599,13 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                   tenantId: newTenantId,
                   storeName: payload.businessName,
                   storePhone: payload.phone,
-                  storeEmail: payload.email || 'contact@nexuspos.com',
+                  storeEmail: payload.email || '',
                   storeAddress: cleanRegAddress,
                   businessType: chosenType,
                   branches: initialRegBranches,
-                  activeBranchId: data.settings?.activeBranchId || initialRegBranches[0].id,
+                  activeBranchId: initialRegBranches.some((b) => b.id === data.settings?.activeBranchId)
+                    ? data.settings.activeBranchId
+                    : initialRegBranches[0].id,
                   subscription: data.subscription || data.settings?.subscription || DEFAULT_SETTINGS.subscription,
                   license: data.settings?.license || DEFAULT_SETTINGS.license
               };
@@ -3608,6 +3615,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               activeTenantIdRef.current = newTenantId;
               activeBusinessTypeRef.current = chosenType;
               storeEtagRef.current = null;
+              lastPersistedSlicesRef.current = {};
               localStorage.setItem(STORAGE_PREFIX + 'settings', JSON.stringify(updatedSettings));
               if (newTenantId !== 'default') {
                 localStorage.setItem(getTenantPrefix(newTenantId) + 'settings', JSON.stringify(updatedSettings));
@@ -4980,6 +4988,7 @@ export const useStore = () => {
     console.warn('useStore called outside StoreProvider or during early bootstrap. Providing safe fallback defaults.');
     const fallbackBranch: Branch = (DEFAULT_SETTINGS.branches && DEFAULT_SETTINGS.branches[0]) || {
       id: 'branch_main',
+      tenantId: 'default',
       name: 'Tawi Kuu (Headquarters)',
       code: 'BR-01',
       phone: '+255 754 000 000',
