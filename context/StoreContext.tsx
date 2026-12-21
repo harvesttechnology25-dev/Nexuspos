@@ -22,7 +22,12 @@ import {
   getEffectiveBusinessType
 } from '../utils/businessModules';
 import { authFetch, getSessionToken, refreshSessionToken, setSessionToken } from '../services/authSession';
-import { notifySaleCreated } from '../services/saleNotificationService';
+import {
+  bindServiceWorkerSaleListener,
+  notifySaleCreated,
+  syncPushSubscriptionWithServer,
+  unsubscribeDeviceFromPush,
+} from '../services/saleNotificationService';
 import {
   saveOfflineAuthProfile,
   verifyOfflineAuthProfiles,
@@ -1718,6 +1723,19 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     };
   }, [user?.id, user?.tenantId]);
 
+  // Auto-enroll this device into Web Push for the business owner's account & bridge SW push events
+  useEffect(() => {
+    bindServiceWorkerSaleListener(() => ({
+      tenantId: activeTenantIdRef.current || settings?.tenantId || 'default',
+      language: latestStoreDataRef.current?.settings?.language || settings?.language || 'sw',
+      storeName: latestStoreDataRef.current?.settings?.storeName || settings?.storeName,
+    }));
+    if (!user || user.role === UserRole.VENDOR || user.username === 'vendor') return;
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      void syncPushSubscriptionWithServer({ language: settings?.language || 'sw' });
+    }
+  }, [user?.id, user?.tenantId, user?.role]);
+
   // Online/Offline browser watcher + automatic reconnect sync loop
   useEffect(() => {
     let disposed = false;
@@ -2662,6 +2680,8 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   const logout = (_force: boolean = false) => {
+      // Detach this device from receiving the logged-out tenant's private sale push alerts
+      void unsubscribeDeviceFromPush();
       // Do not mutate store state (e.g. logs) while tearing down the session; combined with
       // the !user guard in the auto-save effect, no post-logout sync can ever write into "default".
       isHydratingPartitionRef.current = false;

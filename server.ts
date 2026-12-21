@@ -33,6 +33,7 @@ function loadEnvFile(envPath = path.join(process.cwd(), ".env")): void {
 loadEnvFile();
 import crypto from "crypto";
 import compression from "compression";
+import * as webpush from "web-push";
 import nodemailer from "nodemailer";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
@@ -835,26 +836,330 @@ async function startServer() {
     // Cap burst broadcasts during huge initial imports so we never spam a phone/desktop
     const toEmit = newlyCompleted.slice(0, 5);
     for (const s of toEmit) {
+      const saleSummary = {
+        id: String(s.id),
+        totalAmount: Number(s.totalAmount || 0),
+        currency: params.currency || "TZS",
+        paymentMethod: String(s.paymentMethod || ""),
+        status: String(s.status || "COMPLETED"),
+        branchId: String(s.branchId || ""),
+        branchName: String(s.branchName || ""),
+        cashierName: String(s.cashierName || ""),
+        itemCount: Array.isArray(s.items) ? s.items.length : 0,
+        date: s.date || new Date().toISOString(),
+      };
+
       broadcastUpdate({
         type: "sale_created",
         tenantId: params.tenantId,
         businessType: params.businessType,
         sourceClientId: params.sourceClientId,
-        sale: {
-          id: String(s.id),
-          totalAmount: Number(s.totalAmount || 0),
-          currency: params.currency || "TZS",
-          paymentMethod: String(s.paymentMethod || ""),
-          status: String(s.status || "COMPLETED"),
-          branchId: String(s.branchId || ""),
-          branchName: String(s.branchName || ""),
-          cashierName: String(s.cashierName || ""),
-          itemCount: Array.isArray(s.items) ? s.items.length : 0,
-          date: s.date || new Date().toISOString(),
-        },
+        sale: saleSummary,
+      });
+
+      const formattedAmount = `${saleSummary.currency} ${Math.round(saleSummary.totalAmount).toLocaleString()}`;
+      const details: string[] = [];
+      if (saleSummary.branchName) details.push(saleSummary.branchName);
+      if (saleSummary.cashierName) details.push(saleSummary.cashierName);
+      if (saleSummary.paymentMethod) details.push(saleSummary.paymentMethod);
+      if (saleSummary.itemCount > 0) details.push(`Bidhaa ${saleSummary.itemCount}`);
+
+      void sendWebPushToTenant(params.tenantId, {
+        title: `Mauzo Mapya! — ${formattedAmount}`,
+        body: details.length > 0 ? details.join(" • ") : "Muamala mpya umekamilika.",
+        icon: "/pwa-192x192.png",
+        badge: "/pwa-192x192.png",
+        tag: `nexus-sale-${saleSummary.id}`,
+        url: "/",
+        sale: saleSummary,
       });
     }
   }
+
+  // ==========================================
+  // Web Push (VAPID) Multi-Device Sale Alerts
+  // ==========================================
+  interface StoredPushSubscription {
+    endpoint: string;
+    keys: {
+      p256dh: string;
+      auth: string;
+    };
+    userId: string;
+    username: string;
+    role: string;
+    tenantId: string;
+    deviceLabel: string;
+    language: string;
+    updatedAt: string;
+  }
+
+  const MAX_PUSH_DEVICES_PER_TENANT = 50;
+
+  function resolveVapidConfig(): { publicKey: string; privateKey: string; subject: string } {
+    const subject = String(process.env.VAPID_SUBJECT || "mailto:support@nexuspos.co.tz").trim();
+    const envPub = String(process.env.VAPID_PUBLIC_KEY || "").trim();
+    const envPriv = String(process.env.VAPID_PRIVATE_KEY || "").trim();
+    if (envPub && envPriv) {
+      return { publicKey: envPub, privateKey: envPriv, subject };
+    }
+
+    const vapidFile = path.join(process.cwd(), ".vapid_keys.json");
+    try {
+      if (fs.existsSync(vapidFile)) {
+        const parsed = JSON.parse(fs.readFileSync(vapidFile, "utf-8"));
+        if (parsed?.publicKey && parsed?.privateKey) {
+          return {
+            publicKey: String(parsed.publicKey),
+            privateKey: String(parsed.privateKey),
+            subject: String(parsed.subject || subject),
+          };
+        }
+      }
+      const generated = webpush.generateVAPIDKeys();
+      fs.writeFileSync(
+        vapidFile,
+        JSON.stringify({ publicKey: generated.publicKey, privateKey: generated.privateKey, subject }, null, 2),
+        { mode: 0o600 }
+      );
+      return { publicKey: generated.publicKey, privateKey: generated.privateKey, subject };
+    } catch {
+      const ephemeral = webpush.generateVAPIDKeys();
+      return { publicKey: ephemeral.publicKey, privateKey: ephemeral.privateKey, subject };
+    }
+  }
+
+  const VAPID_CONFIG = resolveVapidConfig();
+  let webPushReady = false;
+  try {
+    webpush.setVapidDetails(VAPID_CONFIG.subject, VAPID_CONFIG.publicKey, VAPID_CONFIG.privateKey);
+    webPushReady = true;
+  } catch (err: any) {
+    console.warn("[WebPush] VAPID initialization failed:", err?.message || err);
+  }
+
+  function isValidPushEndpoint(endpoint: string): boolean {
+    try {
+      const parsed = new URL(endpoint);
+      if (parsed.protocol !== "https:") return false;
+      const host = parsed.hostname.toLowerCase();
+      if (!host || host === "localhost" || host === "127.0.0.1" || host === "::1" || host.endsWith(".local")) {
+        return false;
+      }
+      if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(host)) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function getPushSubsFilePath(tenantId: string): string {
+    const safeTenant = validateTenantId(tenantId, DEFAULT_TENANT_ID);
+    if (safeTenant === DEFAULT_TENANT_ID) {
+      return path.join(process.cwd(), "push_subscriptions.json");
+    }
+    return resolveConfinedFilePath(resolveConfinedTenantDir(safeTenant), "push_subscriptions.json");
+  }
+
+  async function loadTenantPushSubscriptions(tenantId: string): Promise<StoredPushSubscription[]> {
+    const filePath = getPushSubsFilePath(tenantId);
+    try {
+      if (!fs.existsSync(filePath)) return [];
+      const raw = await fs.promises.readFile(filePath, "utf-8");
+      if (!raw.trim()) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async function saveTenantPushSubscriptions(tenantId: string, subs: StoredPushSubscription[]): Promise<void> {
+    const filePath = getPushSubsFilePath(tenantId);
+    await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+    await writeJsonAtomic(filePath, subs.slice(0, MAX_PUSH_DEVICES_PER_TENANT));
+  }
+
+  async function sendWebPushToTenant(
+    tenantId: string,
+    payload: {
+      title: string;
+      body: string;
+      icon?: string;
+      badge?: string;
+      tag?: string;
+      url?: string;
+      sale?: Record<string, any>;
+    }
+  ): Promise<{ sent: number; removed: number; total: number }> {
+    if (!webPushReady) return { sent: 0, removed: 0, total: 0 };
+    const safeTenant = validateTenantId(tenantId, DEFAULT_TENANT_ID);
+    const subs = await loadTenantPushSubscriptions(safeTenant);
+    if (subs.length === 0) return { sent: 0, removed: 0, total: 0 };
+
+    const serialized = JSON.stringify(payload);
+    const deadEndpoints = new Set<string>();
+    let sent = 0;
+
+    await Promise.allSettled(
+      subs.map(async (sub) => {
+        try {
+          await webpush.sendNotification(
+            {
+              endpoint: sub.endpoint,
+              keys: sub.keys,
+            },
+            serialized,
+            { TTL: 3600, urgency: "high" }
+          );
+          sent += 1;
+        } catch (err: any) {
+          const status = Number(err?.statusCode || 0);
+          if (status === 404 || status === 410) {
+            deadEndpoints.add(sub.endpoint);
+          }
+        }
+      })
+    );
+
+    if (deadEndpoints.size > 0) {
+      const remaining = subs.filter((s) => !deadEndpoints.has(s.endpoint));
+      await saveTenantPushSubscriptions(safeTenant, remaining).catch(() => {});
+    }
+
+    return { sent, removed: deadEndpoints.size, total: subs.length - deadEndpoints.size };
+  }
+
+  app.get("/api/push/public-key", (req, res) => {
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    res.setHeader("Content-Type", "application/json");
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      enabled: webPushReady,
+      publicKey: VAPID_CONFIG.publicKey,
+    });
+  });
+
+  app.get("/api/push/status", async (req, res) => {
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    const tenantId = validateTenantId(authUser.tenantId, DEFAULT_TENANT_ID);
+    const subs = await loadTenantPushSubscriptions(tenantId);
+    res.setHeader("Content-Type", "application/json");
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      enabled: webPushReady,
+      deviceCount: subs.length,
+      devices: subs.map((s) => ({
+        id: crypto.createHash("sha256").update(s.endpoint).digest("hex").slice(0, 12),
+        deviceLabel: s.deviceLabel || "Device",
+        username: s.username,
+        role: s.role,
+        updatedAt: s.updatedAt,
+      })),
+    });
+  });
+
+  app.post("/api/push/subscribe", apiWriteLimiter, async (req, res) => {
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    const tenantId = validateTenantId(authUser.tenantId, DEFAULT_TENANT_ID);
+
+    const sub = req.body?.subscription;
+    const endpoint = typeof sub?.endpoint === "string" ? sub.endpoint.trim() : "";
+    const p256dh = typeof sub?.keys?.p256dh === "string" ? sub.keys.p256dh.trim() : "";
+    const auth = typeof sub?.keys?.auth === "string" ? sub.keys.auth.trim() : "";
+    if (!endpoint || !p256dh || !auth || !isValidPushEndpoint(endpoint)) {
+      return res.status(400).json({ error: "Invalid push subscription payload." });
+    }
+
+    const deviceLabel = String(req.body?.deviceLabel || "Device").trim().slice(0, 60);
+    const language = req.body?.language === "en" ? "en" : "sw";
+
+    const existing = await loadTenantPushSubscriptions(tenantId);
+    const nowIso = new Date().toISOString();
+    const record: StoredPushSubscription = {
+      endpoint,
+      keys: { p256dh, auth },
+      userId: String(authUser.userId || ""),
+      username: String(authUser.username || ""),
+      role: String(authUser.role || "USER"),
+      tenantId,
+      deviceLabel,
+      language,
+      updatedAt: nowIso,
+    };
+
+    const next = [record, ...existing.filter((s) => s.endpoint !== endpoint)].slice(0, MAX_PUSH_DEVICES_PER_TENANT);
+    await saveTenantPushSubscriptions(tenantId, next);
+
+    res.setHeader("Content-Type", "application/json");
+    res.json({ success: true, deviceCount: next.length });
+  });
+
+  app.post("/api/push/unsubscribe", apiWriteLimiter, async (req, res) => {
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    const tenantId = validateTenantId(authUser.tenantId, DEFAULT_TENANT_ID);
+    const endpoint = typeof req.body?.endpoint === "string" ? req.body.endpoint.trim() : "";
+    if (!endpoint) {
+      return res.status(400).json({ error: "Missing subscription endpoint." });
+    }
+    const existing = await loadTenantPushSubscriptions(tenantId);
+    const next = existing.filter((s) => s.endpoint !== endpoint);
+    if (next.length !== existing.length) {
+      await saveTenantPushSubscriptions(tenantId, next);
+    }
+    res.setHeader("Content-Type", "application/json");
+    res.json({ success: true, deviceCount: next.length });
+  });
+
+  app.post("/api/push/test", apiWriteLimiter, async (req, res) => {
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    const tenantId = validateTenantId(authUser.tenantId, DEFAULT_TENANT_ID);
+    const sw = req.body?.language !== "en";
+    const storeName = String(req.body?.storeName || "Nexus POS").trim().slice(0, 60);
+    const testSale = {
+      id: `test_${Date.now()}`,
+      totalAmount: 45000,
+      currency: "TZS",
+      paymentMethod: "CASH",
+      status: "COMPLETED",
+      branchName: storeName,
+      cashierName: authUser.username || "Admin",
+      itemCount: 3,
+      date: new Date().toISOString(),
+      isTest: true,
+    };
+
+    const result = await sendWebPushToTenant(tenantId, {
+      title: sw ? "Jaribio la Mauzo — TZS 45,000" : "Test Sale Alert — TZS 45,000",
+      body: `${storeName} • ${testSale.cashierName} • CASH`,
+      icon: "/pwa-192x192.png",
+      badge: "/pwa-192x192.png",
+      tag: `nexus-sale-${testSale.id}`,
+      url: "/",
+      sale: testSale,
+    });
+
+    broadcastUpdate({
+      type: "sale_created",
+      tenantId,
+      sale: testSale,
+    });
+
+    res.setHeader("Content-Type", "application/json");
+    res.json({
+      success: true,
+      sent: result.sent,
+      removed: result.removed,
+      deviceCount: result.total,
+    });
+  });
 
   // Health & performance telemetry endpoint
   app.get("/api/health", (req, res) => {

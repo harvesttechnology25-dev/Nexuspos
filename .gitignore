@@ -7,6 +7,7 @@ dist/
 .env.*
 !.env.example
 .session_secret
+.vapid_keys.json
 mysql_config.json
 certs/
 
@@ -24,6 +25,7 @@ db_*.json
 nexus_settings.json
 dalipay_transactions.json
 visitor_analytics.json
+push_subscriptions.json
 
 # AI Studio & Scratch / Patch Files
 .aistudio/

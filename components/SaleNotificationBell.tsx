@@ -2,10 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Bell, BellOff, CheckCircle2, Smartphone, Volume2, VolumeX, Trash2, Sparkles } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import {
+  ConnectedPushDevice,
   SaleNotificationPayload,
   clearSaleAlerts,
   formatSaleAmount,
   getNotificationPermission,
+  getPushDeviceStatus,
   getRecentSaleAlerts,
   isBrowserNotificationSupported,
   isIOSNotInstalled,
@@ -16,6 +18,8 @@ import {
   sendTestSaleNotification,
   setSaleNotificationsEnabled,
   setSaleSoundEnabled,
+  syncPushSubscriptionWithServer,
+  unsubscribeDeviceFromPush,
 } from '../services/saleNotificationService';
 
 interface SaleNotificationBellProps {
@@ -35,14 +39,24 @@ export const SaleNotificationBell: React.FC<SaleNotificationBellProps> = ({ vari
     getNotificationPermission()
   );
   const [alerts, setAlerts] = useState<SaleNotificationPayload[]>(() => getRecentSaleAlerts(tenantId));
+  const [deviceCount, setDeviceCount] = useState<number>(0);
+  const [devices, setDevices] = useState<ConnectedPushDevice[]>([]);
   const [testFeedback, setTestFeedback] = useState<string>('');
   const containerRef = useRef<HTMLDivElement>(null);
 
   const unreadCount = alerts.filter((a) => !a.read).length;
   const iosNeedsInstall = isIOSNotInstalled();
 
+  const refreshDevices = () => {
+    void getPushDeviceStatus().then((st) => {
+      setDeviceCount(st.deviceCount);
+      setDevices(st.devices);
+    });
+  };
+
   useEffect(() => {
     setAlerts(getRecentSaleAlerts(tenantId));
+    refreshDevices();
   }, [tenantId]);
 
   useEffect(() => {
@@ -51,12 +65,15 @@ export const SaleNotificationBell: React.FC<SaleNotificationBellProps> = ({ vari
       setEnabled(isSaleNotificationsEnabled());
       setSoundEnabled(isSaleSoundEnabled());
       setPermission(getNotificationPermission());
+      refreshDevices();
     };
     window.addEventListener('nexus:sale-alerts-updated', syncAlerts);
     window.addEventListener('nexus:sale-notif-prefs-changed', syncPrefs);
+    window.addEventListener('nexus:push-devices-updated', refreshDevices);
     return () => {
       window.removeEventListener('nexus:sale-alerts-updated', syncAlerts);
       window.removeEventListener('nexus:sale-notif-prefs-changed', syncPrefs);
+      window.removeEventListener('nexus:push-devices-updated', refreshDevices);
     };
   }, [tenantId]);
 
@@ -74,8 +91,11 @@ export const SaleNotificationBell: React.FC<SaleNotificationBellProps> = ({ vari
     const next = !isOpen;
     setIsOpen(next);
     setTestFeedback('');
-    if (next && unreadCount > 0) {
-      markAllSaleAlertsRead(tenantId);
+    if (next) {
+      refreshDevices();
+      if (unreadCount > 0) {
+        markAllSaleAlertsRead(tenantId);
+      }
     }
   };
 
@@ -83,8 +103,17 @@ export const SaleNotificationBell: React.FC<SaleNotificationBellProps> = ({ vari
     const next = !enabled;
     setSaleNotificationsEnabled(next);
     setEnabled(next);
-    if (next && getNotificationPermission() === 'default') {
-      void requestSaleNotificationPermission().then((p) => setPermission(p));
+    if (next) {
+      if (getNotificationPermission() === 'default') {
+        void requestSaleNotificationPermission({ language: settings?.language }).then((p) => {
+          setPermission(p);
+          refreshDevices();
+        });
+      } else if (getNotificationPermission() === 'granted') {
+        void syncPushSubscriptionWithServer({ language: settings?.language }).then(() => refreshDevices());
+      }
+    } else {
+      void unsubscribeDeviceFromPush().then(() => refreshDevices());
     }
   };
 
@@ -95,13 +124,14 @@ export const SaleNotificationBell: React.FC<SaleNotificationBellProps> = ({ vari
   };
 
   const handleRequestPermission = async () => {
-    const res = await requestSaleNotificationPermission();
+    const res = await requestSaleNotificationPermission({ language: settings?.language });
     setPermission(res);
+    refreshDevices();
     if (res === 'granted') {
       setTestFeedback(
         isSw
-          ? 'Notification zimewashwa kwenye kifaa hiki!'
-          : 'Notifications enabled on this device!'
+          ? 'Notification zimewashwa! Kifaa hiki kimeunganishwa kupokea mauzo yote.'
+          : 'Notifications enabled! This device is now subscribed to all sale alerts.'
       );
     } else if (res === 'denied') {
       setTestFeedback(
@@ -120,9 +150,16 @@ export const SaleNotificationBell: React.FC<SaleNotificationBellProps> = ({ vari
       storeName: activeBranch?.name || settings?.storeName || 'Nexus POS',
     });
     setPermission(result.permission);
-    if (result.osShown) {
+    refreshDevices();
+    if (result.pushSent > 0) {
       setTestFeedback(
-        isSw ? 'Arifa ya jaribio imetumwa!' : 'Test notification sent!'
+        isSw
+          ? `Imetumwa kwenye kifaa/vifaa ${result.pushSent} vilivyounganishwa!`
+          : `Sent to ${result.pushSent} connected device(s)!`
+      );
+    } else if (result.osShown) {
+      setTestFeedback(
+        isSw ? 'Arifa ya jaribio imetumwa kwenye kifaa hiki!' : 'Test notification sent on this device!'
       );
     } else if (result.permission === 'denied') {
       setTestFeedback(
@@ -254,13 +291,22 @@ export const SaleNotificationBell: React.FC<SaleNotificationBellProps> = ({ vari
             )}
 
             {permission === 'granted' && (
-              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold">
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  {isSw
-                    ? 'Notification za simu/kompyuta zimewashwa'
-                    : 'Device notifications are active'}
-                </span>
+              <div className="px-2.5 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold space-y-0.5">
+                <div className="flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {isSw
+                      ? 'Notification zimewashwa (hata app imefungwa)'
+                      : 'Push alerts active (even when app is closed)'}
+                  </span>
+                </div>
+                {deviceCount > 0 && (
+                  <p className="text-[10px] text-emerald-600/90 dark:text-emerald-400/90 pl-5">
+                    {isSw
+                      ? `Vifaa vilivyounganishwa: ${deviceCount} (${devices.slice(0, 3).map((d) => d.deviceLabel).join(', ')})`
+                      : `Connected devices: ${deviceCount} (${devices.slice(0, 3).map((d) => d.deviceLabel).join(', ')})`}
+                  </p>
+                )}
               </div>
             )}
 
