@@ -2,13 +2,15 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useStore } from '../context/StoreContext';
 import { authFetch } from '../services/authSession';
-import { ShieldCheck, Calendar, Crown, Copy, Check, Store, Utensils, Pill, Printer, AlertCircle, Coins, Banknote, Car, Users, Plus, KeyRound, CreditCard, RefreshCw, Smartphone, CheckCircle2, DollarSign, ArrowUpRight, ExternalLink, Shield, Lock, Wallet, ArrowRight, Eye, EyeOff, Save, Search, Clock, XCircle, X, Building2, Mail, Send, Upload, Database, FileCode, UserPlus, Globe, MapPin, Phone, Layers, Package, Trash2, Info, Activity, HardDrive, Server, Cpu, AlertTriangle, TrendingUp, Megaphone } from 'lucide-react';
+import { ShieldCheck, Calendar, Crown, Copy, Check, Store, Utensils, Pill, Printer, AlertCircle, Coins, Banknote, Car, Users, Plus, KeyRound, CreditCard, RefreshCw, Smartphone, CheckCircle2, DollarSign, ArrowUpRight, ExternalLink, Shield, Lock, Wallet, ArrowRight, Eye, EyeOff, Save, Search, Clock, XCircle, X, Building2, Mail, Send, Upload, Database, FileCode, UserPlus, Globe, MapPin, Phone, Layers, Package, Trash2, Info, Activity, HardDrive, Server, Cpu, AlertTriangle, TrendingUp, Megaphone, MessageSquare } from 'lucide-react';
 import { BusinessType, User, UserRole, Permission, DaliPayConfig, DaliPayTransaction, SubscriptionPlan, PackageLimitsAndFeatures, PlatformSiteInfo } from '../types';
 import { DEFAULT_SETTINGS } from '../constants';
 import { getSubscriptionPlans } from '../services/dalipayService';
 import { VendorRevenueTransactionsTab } from '../components/VendorRevenueTransactionsTab';
 import { VendorVisitorAnalyticsTab } from '../components/VendorVisitorAnalyticsTab';
 import { VendorAnnouncementTab } from '../components/VendorAnnouncementTab';
+import { VendorSystemBackupTab } from '../components/VendorSystemBackupTab';
+import { VendorSmsTab } from '../components/VendorSmsTab';
 
 interface VendorSystemHealth {
   checkedAt: string;
@@ -127,7 +129,9 @@ const VendorPortal: React.FC = () => {
   const [keyType, setKeyType] = useState<'LIFETIME' | 'TRIAL'>('LIFETIME');
   const [isCopied, setIsCopied] = useState(false);
   const [updateFeedback, setUpdateFeedback] = useState('');
-  const [activeTab, setActiveTab] = useState<'DALIPAY' | 'OWNERS' | 'TRANSACTIONS' | 'VISITORS' | 'ANNOUNCEMENTS' | 'WEBSITE' | 'EMAILJS' | 'LICENSE' | 'ADMINS' | 'SYSTEM_HEALTH'>('DALIPAY');
+  const [activeTab, setActiveTab] = useState<'DALIPAY' | 'OWNERS' | 'TRANSACTIONS' | 'VISITORS' | 'ANNOUNCEMENTS' | 'SMS' | 'WEBSITE' | 'EMAILJS' | 'LICENSE' | 'ADMINS' | 'SYSTEM_HEALTH' | 'SYSTEM_BACKUP'>('DALIPAY');
+  const [isAutoBackupActive, setIsAutoBackupActive] = useState<boolean>(false);
+  const [smsPoolBalance, setSmsPoolBalance] = useState<number | null>(null);
   const [isAnnouncementActive, setIsAnnouncementActive] = useState<boolean>(Boolean(settings.platformAnnouncement?.enabled && settings.platformAnnouncement?.message?.trim()));
 
   useEffect(() => {
@@ -1502,6 +1506,48 @@ const VendorPortal: React.FC = () => {
                   {systemHealth.overallStatus === 'CRITICAL' ? 'TATIZO' : systemHealth.overallStatus === 'WARNING' ? 'TAHADHARI' : 'SAWA'}
                 </span>
               )}
+          </button>
+
+          <button
+              onClick={() => setActiveTab('SMS')}
+              className={`px-5 py-3 rounded-2xl font-bold text-sm transition-all flex items-center gap-2 cursor-pointer ${
+                activeTab === 'SMS'
+                  ? 'bg-[#007AFF] text-white shadow-md shadow-blue-500/25 ring-2 ring-[#007AFF]/20'
+                  : 'bg-white dark:bg-slate-900 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-slate-800 border border-gray-200 dark:border-slate-800'
+              }`}
+          >
+              <MessageSquare className="w-4 h-4" />
+              <span>{settings.language === 'sw' ? 'SMS Pool & Vifurushi' : 'SMS Pool & Packages'}</span>
+              {smsPoolBalance !== null && (
+                <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ml-1 tabular-nums ${
+                  activeTab === 'SMS'
+                    ? 'bg-white text-[#007AFF]'
+                    : 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300'
+                }`}>
+                  {smsPoolBalance.toLocaleString()}
+                </span>
+              )}
+          </button>
+
+          <button
+              onClick={() => setActiveTab('SYSTEM_BACKUP')}
+              className={`px-5 py-3 rounded-2xl font-bold text-sm transition-all flex items-center gap-2 cursor-pointer ${
+                activeTab === 'SYSTEM_BACKUP'
+                  ? 'bg-[#007AFF] text-white shadow-md shadow-blue-500/25 ring-2 ring-[#007AFF]/20'
+                  : 'bg-white dark:bg-slate-900 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-slate-800 border border-gray-200 dark:border-slate-800'
+              }`}
+          >
+              <Database className="w-4 h-4" />
+              <span>{settings.language === 'sw' ? 'Backup & Restore (Mfumo Mzima)' : 'Full System Backup & Restore'}</span>
+              <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ml-1 ${
+                activeTab === 'SYSTEM_BACKUP'
+                  ? 'bg-white text-[#007AFF]'
+                  : isAutoBackupActive
+                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                    : 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300'
+              }`}>
+                {isAutoBackupActive ? 'AUTO' : 'DB'}
+              </span>
           </button>
       </div>
 
@@ -4633,6 +4679,20 @@ const VendorPortal: React.FC = () => {
           <VendorAnnouncementTab
               language={settings.language}
               onStatusChange={setIsAnnouncementActive}
+          />
+      )}
+
+      {activeTab === 'SMS' && (
+          <VendorSmsTab
+              language={settings.language}
+              onPoolBalanceChange={setSmsPoolBalance}
+          />
+      )}
+
+      {activeTab === 'SYSTEM_BACKUP' && (
+          <VendorSystemBackupTab
+              language={settings.language}
+              onAutoBackupStatusChange={setIsAutoBackupActive}
           />
       )}
 

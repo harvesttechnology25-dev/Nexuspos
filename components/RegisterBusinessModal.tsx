@@ -3,7 +3,7 @@ import { useStore } from '../context/StoreContext';
 import { 
   Building2, Store, Car, Utensils, Pill, FileText, Landmark, 
   User, Phone, Mail, Lock, ShieldCheck, ArrowRight, ArrowLeft, 
-  CheckCircle2, Sparkles, X, AlertCircle, Loader2, CreditCard, RefreshCw
+  CheckCircle2, Sparkles, X, AlertCircle, Loader2, CreditCard, RefreshCw, MapPin
 } from 'lucide-react';
 import { BusinessType, SubscriptionPlan, BusinessRegistrationPayload } from '../types';
 import { getSubscriptionPlans, formatTZSCurrency } from '../services/dalipayService';
@@ -139,6 +139,7 @@ export const RegisterBusinessModal: React.FC<RegisterBusinessModalProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           email: cleanEmail,
+          phone: phone.trim(),
           username: username.toLowerCase().trim(),
           businessName: businessName.trim(),
           ownerName: ownerName.trim() || businessName.trim(),
@@ -180,6 +181,10 @@ export const RegisterBusinessModal: React.FC<RegisterBusinessModalProps> = ({
     if (step === 1) {
       if (!businessName.trim()) {
         setErrorMessage('Tafadhali ingiza jina la biashara au duka lako.');
+        return;
+      }
+      if (!address.trim()) {
+        setErrorMessage('Tafadhali ingiza eneo au mtaa wa biashara yako (Location).');
         return;
       }
       setStep(2);
@@ -261,7 +266,7 @@ export const RegisterBusinessModal: React.FC<RegisterBusinessModalProps> = ({
       ownerName: ownerName.trim(),
       phone: phone.trim(),
       email: email.trim().toLowerCase(),
-      address: address.trim() || 'Tanzania',
+      address: address.trim(),
       username: username.toLowerCase().trim(),
       password,
       plan: selectedPlan,
@@ -444,15 +449,19 @@ export const RegisterBusinessModal: React.FC<RegisterBusinessModalProps> = ({
 
               <div>
                 <label className="block text-xs font-bold uppercase text-gray-400 tracking-wider mb-2">
-                  Eneo / Mtaa (Location)
+                  Eneo / Mtaa wa Biashara (Location) <span className="text-rose-500">*</span>
                 </label>
-                <input
-                  type="text"
-                  value={address}
-                  onChange={(e) => setAddress(e.target.value)}
-                  placeholder="Mfano: Sinza, Dar es Salaam / Arusha Mjini"
-                  className="w-full bg-[#1E293B] border border-gray-700/60 rounded-2xl px-4 py-3 text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 text-sm"
-                />
+                <div className="relative">
+                  <MapPin className="w-5 h-5 absolute left-4 top-1/2 -translate-y-1/2 text-gray-500" />
+                  <input
+                    type="text"
+                    required
+                    value={address}
+                    onChange={(e) => setAddress(e.target.value)}
+                    placeholder="Mfano: Sinza, Dar es Salaam / Arusha Mjini"
+                    className="w-full bg-[#1E293B] border border-gray-700/60 rounded-2xl pl-12 pr-4 py-3 text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 text-sm"
+                  />
+                </div>
               </div>
 
               <div className="pt-4 flex justify-end">

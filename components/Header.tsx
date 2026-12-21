@@ -855,6 +855,18 @@ export const Header: React.FC<HeaderProps> = ({ activePage, onGoToLanding }) => 
             </div>
           )}
         </div>
+
+        {/* Quick Logout Button */}
+        <button
+          type="button"
+          onClick={() => logout()}
+          className="flex items-center space-x-1.5 px-3 py-2 rounded-full text-xs font-bold border border-rose-200 dark:border-rose-900/60 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 transition-all shadow-xs active:scale-95 shrink-0"
+          title={settings.language === 'sw' ? 'Ondoka (Logout)' : 'Logout (Sign Out)'}
+          aria-label={settings.language === 'sw' ? 'Ondoka' : 'Logout'}
+        >
+          <LogOut className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden xl:inline">{settings.language === 'sw' ? 'Ondoka' : 'Logout'}</span>
+        </button>
       </div>
 
       {/* Change Password Modal */}

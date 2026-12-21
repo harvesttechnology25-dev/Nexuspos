@@ -137,6 +137,116 @@ function writeOfflineProfiles(profiles: OfflineAuthProfile[]): void {
   }
 }
 
+const SYSTEM_RESERVED_IDS = new Set(['1', '2', '3', 'admin', 'vendor']);
+
+function isVendorOfflineProfile(profile: OfflineAuthProfile): boolean {
+  const roleUpper = String(profile.user?.role || '').toUpperCase();
+  const uname = String(profile.username || '').toLowerCase().trim();
+  return roleUpper === 'VENDOR' || uname === 'vendor';
+}
+
+function isMasterAdminOfflineProfile(profile: OfflineAuthProfile): boolean {
+  if (isVendorOfflineProfile(profile)) return false;
+  const roleUpper = String(profile.user?.role || '').toUpperCase();
+  const uname = String(profile.username || '').toLowerCase().trim();
+  return (
+    profile.tenantId === 'default' &&
+    roleUpper === 'ADMIN' &&
+    uname === 'admin' &&
+    !profile.user?.businessName &&
+    !profile.user?.userSubscription
+  );
+}
+
+function isGenericDefaultBusinessName(name: string): boolean {
+  const normalized = String(name || '').trim().toLowerCase();
+  return (
+    !normalized ||
+    normalized === 'nexus pos' ||
+    normalized === 'nexus retail pos' ||
+    normalized.startsWith('biashara (')
+  );
+}
+
+function isLeakedDefaultGhostOfReal(
+  defaultProfile: OfflineAuthProfile,
+  realProfiles: OfflineAuthProfile[]
+): boolean {
+  if (defaultProfile.tenantId !== 'default') return false;
+  if (isVendorOfflineProfile(defaultProfile)) return false;
+  if (isMasterAdminOfflineProfile(defaultProfile)) return false;
+
+  const defUserId = String(defaultProfile.user?.id || '').trim();
+  const defBiz = String(defaultProfile.businessName || defaultProfile.user?.businessName || '').trim().toLowerCase();
+  const defOwner = String(defaultProfile.ownerName || defaultProfile.user?.name || '').trim().toLowerCase();
+  const defPhone = String(defaultProfile.user?.phone || '').replace(/\D+/g, '');
+  const defUname = String(defaultProfile.username || '').toLowerCase().trim();
+
+  return realProfiles.some((rt) => {
+    if (rt.tenantId === 'default') return false;
+    const rtUname = String(rt.username || '').toLowerCase().trim();
+    if (rtUname !== defUname) return false;
+
+    const rtUserId = String(rt.user?.id || '').trim();
+    const sameUserId = Boolean(
+      defUserId &&
+      rtUserId &&
+      defUserId === rtUserId &&
+      !SYSTEM_RESERVED_IDS.has(defUserId)
+    );
+    const rtBiz = String(rt.businessName || rt.user?.businessName || '').trim().toLowerCase();
+    const rtOwner = String(rt.ownerName || rt.user?.name || '').trim().toLowerCase();
+    const sameBizAndOwner = Boolean(defBiz && rtBiz && defBiz === rtBiz && defOwner === rtOwner);
+    const rtPhone = String(rt.user?.phone || '').replace(/\D+/g, '');
+    const samePhone = Boolean(defPhone.length >= 9 && rtPhone.length >= 9 && defPhone === rtPhone);
+    const hasGenericDefaultName = isGenericDefaultBusinessName(defBiz) || !defaultProfile.user?.businessName;
+
+    return sameUserId || sameBizAndOwner || samePhone || hasGenericDefaultName;
+  });
+}
+
+function deduplicateOfflineProfiles(profiles: OfflineAuthProfile[]): {
+  cleaned: OfflineAuthProfile[];
+  changed: boolean;
+} {
+  let changed = false;
+  // Sort newest first so duplicate tenant entries keep the latest credentials
+  const sorted = [...profiles].sort((a, b) => {
+    const ta = new Date(a.updatedAt || 0).getTime() || 0;
+    const tb = new Date(b.updatedAt || 0).getTime() || 0;
+    return tb - ta;
+  });
+
+  const seenKeys = new Set<string>();
+  const unique: OfflineAuthProfile[] = [];
+  for (const p of sorted) {
+    const normTenant = (p.tenantId || 'default').trim() || 'default';
+    const normUser = String(p.username || '').toLowerCase().trim();
+    const key = isVendorOfflineProfile(p) ? `VENDOR::${normUser}` : `${normTenant}::${normUser}`;
+    if (seenKeys.has(key)) {
+      changed = true;
+      continue;
+    }
+    seenKeys.add(key);
+    unique.push({ ...p, tenantId: normTenant });
+  }
+
+  const realProfiles = unique.filter((p) => p.tenantId !== 'default');
+  if (realProfiles.length === 0) {
+    return { cleaned: unique, changed };
+  }
+
+  const cleaned = unique.filter((p) => {
+    if (isLeakedDefaultGhostOfReal(p, realProfiles)) {
+      changed = true;
+      return false;
+    }
+    return true;
+  });
+
+  return { cleaned, changed };
+}
+
 export async function saveOfflineAuthProfile(params: {
   tenantId: string;
   businessType: BusinessType;
@@ -146,7 +256,7 @@ export async function saveOfflineAuthProfile(params: {
   user: User;
   password: string;
 }): Promise<void> {
-  const tenantId = (params.tenantId || 'default').trim();
+  const tenantId = (params.tenantId || 'default').trim() || 'default';
   const username = String(params.username || '').toLowerCase().trim();
   if (!username || !params.password) return;
 
@@ -174,10 +284,11 @@ export async function saveOfflineAuthProfile(params: {
   };
 
   const existing = listOfflineProfiles().filter(
-    (p) => !(p.tenantId === tenantId && p.username.toLowerCase().trim() === username)
+    (p) => !(String(p.tenantId || 'default').trim() === tenantId && p.username.toLowerCase().trim() === username)
   );
   existing.unshift(entry);
-  writeOfflineProfiles(existing.slice(0, 40));
+  const { cleaned } = deduplicateOfflineProfiles(existing);
+  writeOfflineProfiles(cleaned.slice(0, 40));
 }
 
 export async function verifyOfflineAuthProfiles(
@@ -198,33 +309,54 @@ export async function verifyOfflineAuthProfiles(
   const cleanUser = String(username || '').toLowerCase().trim();
   if (!cleanUser || !password) return {};
 
-  const profiles = listOfflineProfiles().filter(
+  const allProfiles = listOfflineProfiles();
+  const { cleaned: normalizedProfiles, changed: vaultChanged } = deduplicateOfflineProfiles(allProfiles);
+  if (vaultChanged) {
+    writeOfflineProfiles(normalizedProfiles.slice(0, 40));
+  }
+
+  const profiles = normalizedProfiles.filter(
     (p) =>
       p.username.toLowerCase().trim() === cleanUser &&
       (!chosenTenantId || p.tenantId === chosenTenantId)
   );
 
   const validMatches: OfflineAuthProfile[] = [];
+  const seenTenants = new Set<string>();
   for (const profile of profiles) {
+    let isMatch = false;
     const exactHash = await computeSaltedVerifier(profile.verifierSalt, profile.tenantId, cleanUser, password);
     if (exactHash === profile.verifierHash) {
-      validMatches.push(profile);
-      continue;
-    }
-    const trimmed = password.trim();
-    if (trimmed !== password) {
-      const trimmedHash = await computeSaltedVerifier(profile.verifierSalt, profile.tenantId, cleanUser, trimmed);
-      if (trimmedHash === profile.verifierHash) {
-        validMatches.push(profile);
+      isMatch = true;
+    } else {
+      const trimmed = password.trim();
+      if (trimmed !== password) {
+        const trimmedHash = await computeSaltedVerifier(profile.verifierSalt, profile.tenantId, cleanUser, trimmed);
+        if (trimmedHash === profile.verifierHash) {
+          isMatch = true;
+        }
       }
     }
+    if (!isMatch) continue;
+    const dedupeKey = isVendorOfflineProfile(profile) ? 'VENDOR_SINGLETON' : (profile.tenantId || 'default');
+    if (seenTenants.has(dedupeKey)) continue;
+    seenTenants.add(dedupeKey);
+    validMatches.push(profile);
   }
 
   if (validMatches.length === 0) return {};
-  if (validMatches.length > 1 && !chosenTenantId) {
+
+  // Mirror server-side deduplication for leaked "default" ghost copies
+  const realMatches = validMatches.filter((m) => m.tenantId !== 'default');
+  const effectiveMatches =
+    realMatches.length > 0
+      ? validMatches.filter((m) => !isLeakedDefaultGhostOfReal(m, realMatches))
+      : validMatches;
+
+  if (effectiveMatches.length > 1 && !chosenTenantId) {
     return {
       requireTenantSelection: true,
-      tenantMatches: validMatches.map((m) => ({
+      tenantMatches: effectiveMatches.map((m) => ({
         tenantId: m.tenantId,
         businessType: m.businessType,
         businessName: m.businessName,
@@ -233,7 +365,7 @@ export async function verifyOfflineAuthProfiles(
       })),
     };
   }
-  return { matched: validMatches[0] };
+  return { matched: effectiveMatches[0] || validMatches[0] };
 }
 
 const SYNC_META_PREFIX = 'nexus_pos_v2_sync_meta_t_';

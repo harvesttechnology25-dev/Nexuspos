@@ -8,7 +8,7 @@ export const DEFAULT_SETTINGS: SystemSettings = {
   tinNumber: '', // Default empty TIN
   accentColor: '#007AFF',
   language: 'en',
-  darkMode: true, // Default dark mode enabled
+  darkMode: false, // Default light mode enabled
   logoUrl: '', 
   useUtc: false,
   businessType: 'RETAIL',

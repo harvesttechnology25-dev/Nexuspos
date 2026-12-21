@@ -816,7 +816,8 @@ const PurchaseOrders: React.FC = () => {
       </div>
 
       <div className="bg-white dark:bg-slate-800 rounded-3xl shadow-[0_2px_12px_rgba(0,0,0,0.04)] overflow-hidden border border-gray-100 dark:border-slate-700">
-          <table className="w-full text-left text-sm">
+          <div className="overflow-x-auto custom-cart-scrollbar">
+          <table className="w-full min-w-[780px] text-left text-sm">
               <thead className="bg-gray-50/80 dark:bg-slate-700/50 text-gray-500 dark:text-gray-400 font-semibold text-xs uppercase tracking-wider border-b border-gray-100 dark:border-slate-700">
                   <tr>
                       <th className="px-6 py-4 pl-8 no-print">
@@ -918,6 +919,7 @@ const PurchaseOrders: React.FC = () => {
                   )}
               </tbody>
           </table>
+          </div>
           
           {itemsPerPage !== 'all' && filteredPOs.length > 0 && (
             <div className="flex justify-between items-center px-6 py-4 border-t border-gray-100 dark:border-slate-700 bg-gray-50/50 dark:bg-slate-800/50 no-print">
@@ -949,7 +951,7 @@ const PurchaseOrders: React.FC = () => {
 
       {isModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-md p-4 no-print">
-              <div className="bg-white dark:bg-slate-900 rounded-[2rem] w-full max-w-4xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+              <div className="bg-white dark:bg-slate-900 rounded-[2rem] w-full max-w-6xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
                   <div className="p-6 border-b border-gray-100 dark:border-slate-800 flex justify-between items-center bg-gray-50/50 dark:bg-slate-800/50">
                       <div className="flex items-center">
                           <h2 className="text-xl font-bold text-gray-900 dark:text-white">{editingPO ? (editingPO.status === 'RECEIVED' ? 'View Order' : 'Edit Order') : 'New Purchase Order'}</h2>
@@ -972,7 +974,7 @@ const PurchaseOrders: React.FC = () => {
                       <button onClick={() => setIsModalOpen(false)} className="w-8 h-8 flex items-center justify-center bg-white dark:bg-slate-800 rounded-full text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white shadow-sm"><X className="w-5 h-5"/></button>
                   </div>
                   
-                  <div className="p-6 overflow-y-auto flex-1 space-y-6">
+                  <div className="p-4 sm:p-6 overflow-y-auto flex-1 min-h-0 space-y-6 custom-cart-scrollbar">
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                           <div>
                               <label className="block text-xs font-bold text-gray-500 dark:text-gray-400 uppercase mb-2">Supplier</label>
@@ -998,7 +1000,7 @@ const PurchaseOrders: React.FC = () => {
                       </div>                      {(!editingPO || editingPO.status === 'ORDERED') ? (
                           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                               {/* Left Pane: Product Catalog */}
-                              <div className="lg:col-span-4 bg-gray-50 dark:bg-slate-850 p-4 rounded-2xl border border-gray-150 dark:border-slate-800/80 flex flex-col h-[520px]">
+                              <div className="lg:col-span-4 bg-gray-50 dark:bg-slate-850 p-4 rounded-2xl border border-gray-150 dark:border-slate-800/80 flex flex-col h-[520px] min-w-0 min-h-0">
                                   <div className="mb-3">
                                       <h3 className="text-sm font-bold text-gray-800 dark:text-gray-200 uppercase tracking-wider">
                                           {settings.language === 'sw' ? 'Katalogi ya Bidhaa' : 'Product Catalog'}
@@ -1019,7 +1021,7 @@ const PurchaseOrders: React.FC = () => {
                                       />
                                   </div>
 
-                                  <div className="flex-1 overflow-y-auto space-y-2 pr-1">
+                                  <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-1 custom-cart-scrollbar">
                                       {/* Option to create a totally custom item name */}
                                       {itemSearch.trim() && !products.some(p => p.name.toLowerCase() === itemSearch.trim().toLowerCase()) && (
                                           <div 
@@ -1089,7 +1091,7 @@ const PurchaseOrders: React.FC = () => {
                               </div>
 
                               {/* Right Pane: Selected Items List */}
-                              <div className="lg:col-span-8 flex flex-col h-[520px]">
+                              <div className="lg:col-span-8 flex flex-col h-[520px] min-w-0 min-h-0">
                                   <div className="mb-3 flex justify-between items-center">
                                       <h3 className="text-sm font-bold text-gray-800 dark:text-gray-200 uppercase tracking-wider">
                                           {settings.language === 'sw' ? 'Bidhaa Zilizochaguliwa' : 'Selected Products'} ({poItems.length})
@@ -1099,16 +1101,16 @@ const PurchaseOrders: React.FC = () => {
                                       </span>
                                   </div>
 
-                                  <div className="border border-gray-200 dark:border-slate-700 rounded-2xl overflow-hidden flex flex-col flex-1 bg-white dark:bg-slate-900">
-                                      <div className="overflow-y-auto flex-1">
-                                          <table className="w-full text-sm">
+                                  <div className="border border-gray-200 dark:border-slate-700 rounded-2xl overflow-hidden flex flex-col flex-1 min-h-0 bg-white dark:bg-slate-900">
+                                      <div className="overflow-auto flex-1 min-h-0 custom-cart-scrollbar">
+                                          <table className="w-full min-w-[780px] text-sm">
                                               <thead className="bg-gray-50 dark:bg-slate-800 text-gray-500 dark:text-gray-400 font-bold border-b border-gray-200 dark:border-slate-700 sticky top-0 z-10">
                                                   <tr>
                                                       <th className="px-3 py-3 text-left">Product</th>
-                                                      <th className="px-3 py-3 text-center w-24">Order Qty</th>
-                                                      <th className="px-3 py-3 text-right w-28">Unit Cost</th>
-                                                      <th className="px-3 py-3 text-right w-28">Sell Price</th>
-                                                      <th className="px-3 py-3 text-right w-32">Line Total</th>
+                                                      <th className="px-3 py-3 text-center w-32 min-w-[116px]">Order Qty</th>
+                                                      <th className="px-3 py-3 text-right w-40 min-w-[150px]">Unit Cost</th>
+                                                      <th className="px-3 py-3 text-right w-40 min-w-[150px]">Sell Price</th>
+                                                      <th className="px-3 py-3 text-right w-36 min-w-[136px]">Line Total</th>
                                                       <th className="px-3 py-3 w-16 text-center">Action</th>
                                                   </tr>
                                               </thead>
@@ -1123,15 +1125,15 @@ const PurchaseOrders: React.FC = () => {
                                                                   <span className="inline-block mt-0.5 text-[9px] bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 px-1.5 py-0.2 rounded font-black uppercase">New</span>
                                                               )}
                                                           </td>
-                                                          <td className="px-3 py-3">
-                                                              <input type="number" min="1" className="w-full text-center bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded p-1 outline-none focus:border-blue-550 text-gray-900 dark:text-white text-xs font-bold" value={item.quantity} onChange={(e) => updateItem(item.productId, 'quantity', parseInt(e.target.value) || 0)} />
+                                                          <td className="px-2 py-2.5">
+                                                              <input type="number" min="1" className="w-full min-w-[92px] text-center bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-lg px-2.5 py-2 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 text-gray-900 dark:text-white text-sm font-bold tabular-nums" value={item.quantity} onChange={(e) => updateItem(item.productId, 'quantity', parseInt(e.target.value) || 0)} />
                                                           </td>
-                                                          <td className="px-3 py-3">
-                                                              <input type="number" min="0" className="w-full text-right bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded p-1 outline-none focus:border-blue-550 text-gray-900 dark:text-white text-xs" value={item.unitCost} onChange={(e) => updateItem(item.productId, 'unitCost', parseFloat(e.target.value) || 0)} />
+                                                          <td className="px-2 py-2.5">
+                                                              <input type="number" min="0" className="w-full min-w-[126px] text-right bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-lg px-2.5 py-2 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 text-gray-900 dark:text-white text-sm font-semibold tabular-nums" value={item.unitCost} onChange={(e) => updateItem(item.productId, 'unitCost', parseFloat(e.target.value) || 0)} />
                                                           </td>
-                                                          <td className="px-3 py-3 text-right">
+                                                          <td className="px-2 py-2.5 text-right">
                                                               {isNew ? (
-                                                                  <input type="number" min="0" className="w-full text-right bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded p-1 outline-none focus:border-blue-550 font-bold text-blue-700 dark:text-blue-300 text-xs" value={item.sellingPrice || ''} onChange={(e) => updateItem(item.productId, 'sellingPrice', parseFloat(e.target.value) || 0)} placeholder="Set Price" />
+                                                                  <input type="number" min="0" className="w-full min-w-[126px] text-right bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg px-2.5 py-2 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 font-bold text-blue-700 dark:text-blue-300 text-sm tabular-nums" value={item.sellingPrice || ''} onChange={(e) => updateItem(item.productId, 'sellingPrice', parseFloat(e.target.value) || 0)} placeholder="Set Price" />
                                                               ) : (
                                                                   <span className="text-gray-500 dark:text-gray-400 text-xs font-mono">
                                                                       {(() => {
@@ -1141,7 +1143,7 @@ const PurchaseOrders: React.FC = () => {
                                                                   </span>
                                                               )}
                                                           </td>
-                                                          <td className="px-3 py-3 text-right font-bold dark:text-gray-200">
+                                                          <td className="px-3 py-3 text-right font-bold dark:text-gray-200 tabular-nums whitespace-nowrap">
                                                               {formatPrice(item.quantity * item.unitCost)}
                                                           </td>
                                                           <td className="px-3 py-3 text-center">
@@ -1190,16 +1192,17 @@ const PurchaseOrders: React.FC = () => {
                       ) : (
                           <div>
                               <label className="block text-xs font-bold text-gray-500 dark:text-gray-400 uppercase mb-2">Order Items</label>
-                              <div className="border border-gray-200 dark:border-slate-700 rounded-xl overflow-hidden">
-                                  <table className="w-full text-sm">
-                                      <thead className="bg-gray-50 dark:bg-slate-800 text-gray-500 dark:text-gray-400 font-semibold border-b border-gray-200 dark:border-slate-700">
+                              <div className="border border-gray-200 dark:border-slate-700 rounded-xl overflow-hidden bg-white dark:bg-slate-900">
+                                  <div className="overflow-x-auto overflow-y-auto max-h-[58vh] custom-cart-scrollbar">
+                                  <table className="w-full min-w-[980px] text-sm">
+                                      <thead className="bg-gray-50 dark:bg-slate-800 text-gray-500 dark:text-gray-400 font-semibold border-b border-gray-200 dark:border-slate-700 sticky top-0 z-10">
                                           <tr>
                                               <th className="px-4 py-3 text-left">Product</th>
-                                              <th className="px-4 py-3 text-center w-24">Order Qty</th>
-                                              {editingPO && <th className="px-4 py-3 text-center w-24">Returned</th>}
-                                              <th className="px-4 py-3 text-right w-28">Unit Cost</th>
-                                              <th className="px-4 py-3 text-right w-28">Sell Price</th>
-                                              <th className="px-4 py-3 text-right w-32">Line Total</th>
+                                              <th className="px-3 py-3 text-center w-32 min-w-[116px]">Order Qty</th>
+                                              {editingPO && <th className="px-3 py-3 text-center w-24">Returned</th>}
+                                              <th className="px-3 py-3 text-right w-40 min-w-[150px]">Unit Cost</th>
+                                              <th className="px-3 py-3 text-right w-40 min-w-[150px]">Sell Price</th>
+                                              <th className="px-4 py-3 text-right w-36 min-w-[136px]">Line Total</th>
                                               <th className="px-4 py-3 w-32 text-center">Inv Status</th>
                                               <th className="px-4 py-3 w-36 text-center">Actions</th>
                                           </tr>
@@ -1218,22 +1221,22 @@ const PurchaseOrders: React.FC = () => {
                                                           <span className="ml-2 text-[10px] bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 px-1.5 py-0.5 rounded font-bold uppercase">New</span>
                                                       )}
                                                   </td>
-                                                  <td className="px-4 py-3">
-                                                      <input type="number" min="1" className="w-full text-center bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded p-1 outline-none focus:border-blue-500 text-gray-900 dark:text-white" value={item.quantity} onChange={(e) => updateItem(item.productId, 'quantity', parseInt(e.target.value) || 0)} disabled={editingPO && editingPO.status !== 'ORDERED'} />
+                                                  <td className="px-2.5 py-2.5">
+                                                      <input type="number" min="1" className="w-full min-w-[92px] text-center bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-lg px-2.5 py-2 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 text-gray-900 dark:text-white text-sm font-bold tabular-nums" value={item.quantity} onChange={(e) => updateItem(item.productId, 'quantity', parseInt(e.target.value) || 0)} disabled={editingPO && editingPO.status !== 'ORDERED'} />
                                                   </td>
                                                   {editingPO && (
-                                                    <td className="px-4 py-3 text-center">
+                                                    <td className="px-3 py-3 text-center">
                                                         <span className={`font-bold ${returnedQty > 0 ? 'text-pink-600 dark:text-pink-400' : 'text-gray-400 dark:text-gray-600'}`}>
                                                             {returnedQty}
                                                         </span>
                                                     </td>
                                                   )}
-                                                  <td className="px-4 py-3">
-                                                      <input type="number" min="0" className="w-full text-right bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded p-1 outline-none focus:border-blue-500 text-gray-900 dark:text-white" value={item.unitCost} onChange={(e) => updateItem(item.productId, 'unitCost', parseFloat(e.target.value) || 0)} disabled={editingPO && editingPO.status !== 'ORDERED'} />
+                                                  <td className="px-2.5 py-2.5">
+                                                      <input type="number" min="0" className="w-full min-w-[126px] text-right bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-lg px-2.5 py-2 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 text-gray-900 dark:text-white text-sm font-semibold tabular-nums" value={item.unitCost} onChange={(e) => updateItem(item.productId, 'unitCost', parseFloat(e.target.value) || 0)} disabled={editingPO && editingPO.status !== 'ORDERED'} />
                                                   </td>
-                                                  <td className="px-4 py-3 text-right">
+                                                  <td className="px-2.5 py-2.5 text-right">
                                                       {isNew ? (
-                                                          <input type="number" min="0" className="w-full text-right bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded p-1 outline-none focus:border-blue-500 font-bold text-blue-700 dark:text-blue-300" value={item.sellingPrice || ''} onChange={(e) => updateItem(item.productId, 'sellingPrice', parseFloat(e.target.value) || 0)} disabled={editingPO && editingPO.status !== 'ORDERED'} placeholder="Set Price" />
+                                                          <input type="number" min="0" className="w-full min-w-[126px] text-right bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg px-2.5 py-2 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 font-bold text-blue-700 dark:text-blue-300 text-sm tabular-nums" value={item.sellingPrice || ''} onChange={(e) => updateItem(item.productId, 'sellingPrice', parseFloat(e.target.value) || 0)} disabled={editingPO && editingPO.status !== 'ORDERED'} placeholder="Set Price" />
                                                       ) : (
                                                           <span className="text-gray-500 dark:text-gray-400 text-xs">
                                                               {(() => {
@@ -1243,7 +1246,7 @@ const PurchaseOrders: React.FC = () => {
                                                           </span>
                                                       )}
                                                   </td>
-                                                  <td className="px-4 py-3 text-right font-bold dark:text-gray-200">
+                                                  <td className="px-4 py-3 text-right font-bold dark:text-gray-200 tabular-nums whitespace-nowrap">
                                                       {formatPrice(item.quantity * item.unitCost)}
                                                   </td>
                                                   <td className="px-4 py-3 text-center">
@@ -1329,15 +1332,22 @@ const PurchaseOrders: React.FC = () => {
                                           })()}
                                       </tfoot>
                                   </table>
+                                  </div>
                               </div>
                           </div>
                       )}
                   </div>
 
-                  {(!editingPO || editingPO.status === 'ORDERED') && (
-                      <div className="p-6 border-t border-gray-100 dark:border-slate-800 flex justify-end space-x-3 bg-gray-50 dark:bg-slate-800/50">
+                  {(!editingPO || editingPO.status === 'ORDERED') ? (
+                      <div className="p-4 sm:p-6 border-t border-gray-100 dark:border-slate-800 flex justify-end space-x-3 bg-gray-50 dark:bg-slate-800/50">
                           <button onClick={() => setIsModalOpen(false)} className="px-6 py-3 text-gray-600 dark:text-gray-400 font-bold hover:bg-gray-200 dark:hover:bg-slate-700 rounded-xl">Cancel</button>
                           <button onClick={handleSave} disabled={poItems.length === 0 || !selectedSupplierId} className="px-8 py-3 bg-[#007AFF] hover:bg-blue-600 text-white font-bold rounded-xl shadow-lg disabled:opacity-50">Save Order</button>
+                      </div>
+                  ) : (
+                      <div className="p-4 sm:p-6 border-t border-gray-100 dark:border-slate-800 flex justify-end bg-gray-50 dark:bg-slate-800/50">
+                          <button onClick={() => setIsModalOpen(false)} className="px-6 py-2.5 bg-white dark:bg-slate-700 border border-gray-200 dark:border-slate-600 text-gray-700 dark:text-gray-200 font-bold hover:bg-gray-100 dark:hover:bg-slate-600 rounded-xl transition-colors">
+                              {isSw ? 'Funga' : 'Close'}
+                          </button>
                       </div>
                   )}
               </div>

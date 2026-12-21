@@ -19,7 +19,8 @@ export const BranchModal: React.FC<BranchModalProps> = ({
   initialEditBranch = null
 }) => {
   const { 
-    branches, 
+    accessibleBranches,
+    isBranchRestricted,
     activeBranchId, 
     setActiveBranch, 
     addBranch, 
@@ -27,9 +28,10 @@ export const BranchModal: React.FC<BranchModalProps> = ({
     deleteBranch, 
     setMainBranch,
     settings,
-    sales,
+    allSales,
     showConfirm
   } = useStore();
+  const branches = accessibleBranches;
 
   const [mode, setMode] = useState<'LIST' | 'FORM'>('LIST');
   const [editingBranchId, setEditingBranchId] = useState<string | null>(null);
@@ -172,14 +174,16 @@ export const BranchModal: React.FC<BranchModalProps> = ({
             </div>
 
             {mode === 'LIST' ? (
-              <button
-                type="button"
-                onClick={handleOpenAdd}
-                className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-md shadow-blue-600/30 flex items-center justify-center gap-1.5 transition-all self-start sm:self-auto"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Tengeneza Tawi Jipya</span>
-              </button>
+              !isBranchRestricted ? (
+                <button
+                  type="button"
+                  onClick={handleOpenAdd}
+                  className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-md shadow-blue-600/30 flex items-center justify-center gap-1.5 transition-all self-start sm:self-auto"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Tengeneza Tawi Jipya</span>
+                </button>
+              ) : null
             ) : (
               <button
                 type="button"
@@ -198,7 +202,7 @@ export const BranchModal: React.FC<BranchModalProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 max-h-[60vh] overflow-y-auto pr-1">
                 {branches.map((branch) => {
                   const isActive = activeBranchId === branch.id;
-                  const branchSales = sales.filter(s => s.branchId === branch.id || (!s.branchId && branch.isMain));
+                  const branchSales = allSales.filter(s => s.branchId === branch.id || (!s.branchId && branch.isMain));
                   const totalRevenue = branchSales.reduce((sum, s) => sum + (s.totalAmount || 0), 0);
 
                   return (
@@ -234,7 +238,7 @@ export const BranchModal: React.FC<BranchModalProps> = ({
                             >
                               <Edit3 className="w-3.5 h-3.5" />
                             </button>
-                            {!branch.isMain && branches.length > 1 && (
+                            {!isBranchRestricted && !branch.isMain && branches.length > 1 && (
                               <button
                                 type="button"
                                 onClick={() => handleDelete(branch)}
@@ -298,7 +302,7 @@ export const BranchModal: React.FC<BranchModalProps> = ({
                           </button>
                         )}
 
-                        {!branch.isMain && (
+                        {!isBranchRestricted && !branch.isMain && (
                           <button
                             type="button"
                             onClick={() => setMainBranch(branch.id)}

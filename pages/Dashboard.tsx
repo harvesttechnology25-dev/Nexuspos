@@ -1,8 +1,9 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useStore } from '../context/StoreContext';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LineChart, Line, Legend } from 'recharts';
-import { DollarSign, ShoppingBag, Package, Sparkles, Loader2, ArrowUpRight, TrendingUp, TrendingDown, Wallet, BarChart3, Calendar, Filter, ChevronDown, User, CheckCircle, Clock, ShieldAlert, Landmark } from 'lucide-react';
+import { DollarSign, ShoppingBag, Package, Sparkles, Loader2, ArrowUpRight, TrendingUp, TrendingDown, Wallet, BarChart3, Calendar, Filter, ChevronDown, User, CheckCircle, Clock, ShieldAlert, Landmark, MessageSquare } from 'lucide-react';
 import { Product, Sale } from '../types';
+import { authFetch } from '../services/authSession';
 
 const analyzeBusinessData = async (sales: Sale[], products: Product[], query: string): Promise<string> => {
   try {
@@ -23,8 +24,8 @@ const analyzeBusinessData = async (sales: Sale[], products: Product[], query: st
   }
 };
 
-const Dashboard: React.FC = () => {
-  const { sales, products, expenses, formatPrice, returns, t, getLocalDate, settings, customers } = useStore();
+const Dashboard: React.FC<{ onOpenSettings?: () => void }> = ({ onOpenSettings }) => {
+  const { sales, products, expenses, formatPrice, returns, t, getLocalDate, settings, customers, user } = useStore();
   
   // Date Filtering State
   const today = new Date();
@@ -36,8 +37,31 @@ const Dashboard: React.FC = () => {
   
   const [aiInsight, setAiInsight] = useState<string>("");
   const [loadingAi, setLoadingAi] = useState(false);
+  const [smsBalance, setSmsBalance] = useState<number | null>(null);
 
   const isMicrofinance = settings.businessType === 'MICROFINANCE';
+
+  useEffect(() => {
+    if (!user || user.role === 'VENDOR' || user.username === 'vendor') return;
+    let active = true;
+    authFetch(`/api/sms/wallet?_t=${Date.now()}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        if (typeof data.balance === 'number') setSmsBalance(data.balance);
+      })
+      .catch(() => {});
+
+    const onSmsBal = (evt: Event) => {
+      const bal = (evt as CustomEvent<{ balance?: number }>).detail?.balance;
+      if (typeof bal === 'number') setSmsBalance(bal);
+    };
+    window.addEventListener('nexus-sms-balance-updated', onSmsBal);
+    return () => {
+      active = false;
+      window.removeEventListener('nexus-sms-balance-updated', onSmsBal);
+    };
+  }, [user]);
 
   // Filtered Data based on Date Range
   const filteredSales = useMemo(() => {
@@ -476,6 +500,31 @@ const Dashboard: React.FC = () => {
             </p>
           </div>
         </div>
+
+        {smsBalance !== null && (
+          <button
+            type="button"
+            onClick={() => onOpenSettings?.()}
+            className="bg-white p-6 rounded-3xl shadow-[0_2px_12px_rgba(0,0,0,0.04)] border border-gray-100 hover:border-blue-300 transition-all flex flex-col justify-between h-40 text-left cursor-pointer"
+          >
+            <div className="flex justify-between items-start w-full">
+              <p className="text-sm font-semibold text-gray-500 uppercase tracking-wide">
+                {settings.language === 'sw' ? 'Salio la SMS' : 'SMS Balance'}
+              </p>
+              <div className="w-10 h-10 bg-blue-50 rounded-full flex items-center justify-center">
+                <MessageSquare className="w-5 h-5 text-[#007AFF]" />
+              </div>
+            </div>
+            <div className="min-w-0">
+              <p className="text-xl font-bold text-[#007AFF] tracking-tight tabular-nums truncate">
+                {smsBalance.toLocaleString()} SMS
+              </p>
+              <p className="text-[10px] text-gray-400 mt-1 font-medium truncate">
+                {settings.language === 'sw' ? 'Bonyeza kununua vifurushi →' : 'Click to top up in Settings →'}
+              </p>
+            </div>
+          </button>
+        )}
       </div>
 
       {/* Charts Row */}

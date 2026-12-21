@@ -4,11 +4,17 @@ import {
   Lock, User, Key, Eye, EyeOff, AlertCircle, 
   Sparkles, ArrowRight, ArrowLeft, Building2, Store, Car, 
   Utensils, Pill, FileText, Landmark, CheckCircle2, ChevronRight, 
-  Phone, Mail, Globe, Check, ShieldCheck, RefreshCw, Loader2, WifiOff
+  Phone, Mail, Globe, Check, ShieldCheck, RefreshCw, Loader2, WifiOff, MapPin
 } from 'lucide-react';
 import { BusinessType, SubscriptionPlan } from '../types';
 import { getBusinessModulePreviewLabels } from '../utils/businessModules';
 import { PWAInstallButton } from '../components/PWAInstallButton';
+import {
+  signInOwnerWithGooglePopup,
+  signInOwnerWithGoogleRedirect,
+  consumeOwnerGoogleRedirectResult,
+  formatOwnerGoogleAuthError,
+} from '../services/googleOwnerAuthService';
 
 interface LoginProps {
   onBackToLanding?: () => void;
@@ -90,7 +96,7 @@ const ALL_SYSTEM_BUSINESS_TYPES: {
 
 export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LOGIN' }) => {
   const { 
-    login, loginAcrossPartitions, changeInitialPassword, settings, updateSettings, 
+    login, loginAcrossPartitions, loginWithGoogleIdToken, changeInitialPassword, settings, updateSettings, 
     registerBusiness, showConfirm, showAlert, isOnline 
   } = useStore();
 
@@ -105,6 +111,9 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
+  const [isGoogleSigningIn, setIsGoogleSigningIn] = useState(false);
+  const [pendingGoogleIdToken, setPendingGoogleIdToken] = useState<string | null>(null);
+  const [unmatchedGoogleAccount, setUnmatchedGoogleAccount] = useState<{ email: string; name: string } | null>(null);
 
   // Forgot Password (Email OTP) state
   const [fpStep, setFpStep] = useState<'EMAIL' | 'OTP' | 'NEW_PASSWORD' | 'SUCCESS'>('EMAIL');
@@ -133,6 +142,7 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
   // Register form state
   const [regBusinessName, setRegBusinessName] = useState('');
   const [regBusinessType, setRegBusinessType] = useState<BusinessType>('RETAIL');
+  const [regAddress, setRegAddress] = useState('');
   const [regOwnerName, setRegOwnerName] = useState('');
   const [regPhone, setRegPhone] = useState('');
   const [regEmail, setRegEmail] = useState('');
@@ -194,9 +204,112 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
     setIsLangMenuOpen(false);
   };
 
+  const completeGoogleIdTokenLogin = async (
+    idToken: string,
+    chosenTenantId?: string,
+    chosenBusinessType?: BusinessType
+  ) => {
+    const result = await loginWithGoogleIdToken(idToken, chosenTenantId, chosenBusinessType);
+    if (result.requireTenantSelection && Array.isArray(result.tenantMatches) && result.tenantMatches.length > 0) {
+      setPendingGoogleIdToken(idToken);
+      setTenantMatches(result.tenantMatches);
+      setIsSelectingTenant(true);
+      return;
+    }
+    if (result.success) {
+      setUnmatchedGoogleAccount(null);
+      if (result.requireBusinessTypeSelection) {
+        setPendingGoogleIdToken(idToken);
+        setAllowedBusinesses(result.allowedBusinessTypes || []);
+        setIsSelectingBusiness(true);
+      } else {
+        setPendingGoogleIdToken(null);
+        setIsSelectingTenant(false);
+        setTenantMatches([]);
+      }
+      return;
+    }
+    setPendingGoogleIdToken(null);
+    if (result.code === 'NO_BUSINESS_FOR_GOOGLE_EMAIL' && result.email) {
+      setUnmatchedGoogleAccount({ email: result.email, name: result.name || '' });
+    } else {
+      setUnmatchedGoogleAccount(null);
+    }
+    setError(
+      result.error ||
+        (isSwahili ? 'Imeshindwa kuingia na akaunti ya Google.' : 'Failed to sign in with Google.')
+    );
+  };
+
+  // Complete Business Owner Google Sign-In automatically when returning from a Redirect login
+  useEffect(() => {
+    let active = true;
+    consumeOwnerGoogleRedirectResult()
+      .then(async (redirectAuth) => {
+        if (!active || !redirectAuth?.idToken) return;
+        setIsGoogleSigningIn(true);
+        setError('');
+        try {
+          await completeGoogleIdTokenLogin(redirectAuth.idToken);
+        } finally {
+          if (active) setIsGoogleSigningIn(false);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleGoogleOwnerLogin = async () => {
+    if (!isOnline) {
+      setError(
+        isSwahili
+          ? 'Kuingia na Google kunahitaji intaneti. Tumia Username na Password ukiwa Offline.'
+          : 'Google Sign-In requires an internet connection. Use Username & Password while offline.'
+      );
+      return;
+    }
+    setError('');
+    setUnmatchedGoogleAccount(null);
+    setSelectedTenantId('');
+    setPendingGoogleIdToken(null);
+    setIsGoogleSigningIn(true);
+    try {
+      const authResult = await signInOwnerWithGooglePopup();
+      await completeGoogleIdTokenLogin(authResult.idToken);
+    } catch (err: any) {
+      setError(formatOwnerGoogleAuthError(err, isSwahili));
+    } finally {
+      setIsGoogleSigningIn(false);
+    }
+  };
+
+  const handleGoogleOwnerLoginRedirect = async () => {
+    if (!isOnline) {
+      setError(
+        isSwahili
+          ? 'Kuingia na Google kunahitaji intaneti.'
+          : 'Google Sign-In requires an internet connection.'
+      );
+      return;
+    }
+    setError('');
+    setUnmatchedGoogleAccount(null);
+    setIsGoogleSigningIn(true);
+    try {
+      await signInOwnerWithGoogleRedirect();
+    } catch (err: any) {
+      setError(formatOwnerGoogleAuthError(err, isSwahili));
+      setIsGoogleSigningIn(false);
+    }
+  };
+
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setUnmatchedGoogleAccount(null);
+    setPendingGoogleIdToken(null);
     setSelectedTenantId('');
     const result = await loginAcrossPartitions(username.trim(), password);
     if (result.requireTenantSelection && Array.isArray(result.tenantMatches) && result.tenantMatches.length > 0) {
@@ -219,6 +332,10 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
   const handleSelectTenant = async (chosenTenantId: string) => {
     setError('');
     setSelectedTenantId(chosenTenantId);
+    if (pendingGoogleIdToken) {
+      await completeGoogleIdTokenLogin(pendingGoogleIdToken, chosenTenantId);
+      return;
+    }
     const result = await loginAcrossPartitions(username.trim(), password, chosenTenantId);
     if (result.success) {
       setIsSelectingTenant(false);
@@ -245,6 +362,7 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           email: cleanEmail,
+          phone: regPhone.trim(),
           username: regUsername.trim(),
           businessName: regBusinessName.trim(),
           ownerName: regOwnerName.trim() || regBusinessName.trim(),
@@ -257,7 +375,7 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
         const directRes = await registerBusiness({
           businessName: regBusinessName.trim(),
           businessType: regBusinessType,
-          address: 'Tanzania',
+          address: regAddress.trim(),
           ownerName: regOwnerName.trim() || regBusinessName.trim(),
           phone: regPhone.trim(),
           email: cleanEmail,
@@ -310,6 +428,10 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
       setError(isSwahili ? 'Tafadhali ingiza jina la biashara au duka lako.' : 'Please enter your business name.');
       return;
     }
+    if (!regAddress.trim()) {
+      setError(isSwahili ? 'Tafadhali ingiza eneo au mtaa wa biashara yako (Location).' : 'Please enter your business location.');
+      return;
+    }
     if (!regPhone.trim()) {
       setError(isSwahili ? 'Tafadhali ingiza namba ya simu.' : 'Please enter your phone number.');
       return;
@@ -341,7 +463,7 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
         const res = await registerBusiness({
           businessName: regBusinessName.trim(),
           businessType: regBusinessType,
-          address: 'Tanzania',
+          address: regAddress.trim(),
           ownerName: regOwnerName.trim() || regBusinessName.trim(),
           phone: regPhone.trim(),
           email: regEmail.trim().toLowerCase(),
@@ -399,7 +521,7 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
       const res = await registerBusiness({
         businessName: regBusinessName.trim(),
         businessType: regBusinessType,
-        address: 'Tanzania',
+        address: regAddress.trim(),
         ownerName: regOwnerName.trim() || regBusinessName.trim(),
         phone: regPhone.trim(),
         email: regEmail.trim().toLowerCase(),
@@ -430,6 +552,10 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
     }
     setSelectingBusinessType(type);
     try {
+      if (pendingGoogleIdToken) {
+        await completeGoogleIdTokenLogin(pendingGoogleIdToken, selectedTenantId || undefined, type);
+        return;
+      }
       const result = await loginAcrossPartitions(
         username.trim(),
         password,
@@ -810,6 +936,7 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
                     setIsSelectingBusiness(false);
                     setAllowedBusinesses([]);
                     setSelectedTenantId('');
+                    setPendingGoogleIdToken(null);
                     setError('');
                   }}
                   className="w-full py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors flex items-center justify-center gap-2 cursor-pointer"
@@ -868,6 +995,7 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
                   onClick={() => {
                     setIsSelectingTenant(false);
                     setTenantMatches([]);
+                    setPendingGoogleIdToken(null);
                     setError('');
                   }}
                   className="w-full py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors flex items-center justify-center gap-2"
@@ -990,20 +1118,114 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
 
                     {/* Error Box */}
                     {error && (
-                      <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-center gap-2">
-                        <AlertCircle className="w-4 h-4 shrink-0" />
-                        <span>{error}</span>
+                      <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 text-xs font-semibold space-y-2">
+                        <div className="flex items-start gap-2">
+                          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                          <span>{error}</span>
+                        </div>
+                        {unmatchedGoogleAccount && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRegEmail(unmatchedGoogleAccount.email);
+                              if (unmatchedGoogleAccount.name && !regOwnerName) {
+                                setRegOwnerName(unmatchedGoogleAccount.name);
+                              }
+                              setUnmatchedGoogleAccount(null);
+                              setError('');
+                              setAuthMode('REGISTER');
+                            }}
+                            className="w-full py-2 px-3 rounded-lg bg-[#007AFF] hover:bg-blue-600 text-white text-xs font-bold transition-colors cursor-pointer"
+                          >
+                            {isSwahili
+                              ? `Sajili Biashara Mpya na ${unmatchedGoogleAccount.email}`
+                              : `Register a Business with ${unmatchedGoogleAccount.email}`}
+                          </button>
+                        )}
                       </div>
                     )}
 
                     {/* Submit Button -> Login (Nexus POS Royal Blue #007AFF) */}
                     <button
                       type="submit"
-                      className="w-full py-3.5 px-4 rounded-xl bg-[#007AFF] hover:bg-blue-600 text-white font-bold text-sm shadow-md shadow-blue-500/25 flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer"
+                      disabled={isGoogleSigningIn}
+                      className="w-full py-3.5 px-4 rounded-xl bg-[#007AFF] hover:bg-blue-600 text-white font-bold text-sm shadow-md shadow-blue-500/25 flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-60 cursor-pointer"
                     >
                       <ArrowRight className="w-4 h-4" />
                       <span>{isSwahili ? 'Ingia' : 'Login'}</span>
                     </button>
+
+                    {/* Divider */}
+                    <div className="relative flex items-center py-0.5">
+                      <div className="flex-grow border-t border-slate-200 dark:border-slate-700" />
+                      <span className="shrink-0 mx-3 text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                        {isSwahili ? 'au Mmiliki wa Biashara' : 'or Business Owner'}
+                      </span>
+                      <div className="flex-grow border-t border-slate-200 dark:border-slate-700" />
+                    </div>
+
+                    {/* Official-style Sign in with Google Button for Business Owners */}
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        onClick={handleGoogleOwnerLogin}
+                        disabled={isGoogleSigningIn}
+                        className="w-full py-3 px-4 rounded-xl bg-white hover:bg-slate-50 active:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-[#1F1F1F] dark:text-white border border-slate-300 dark:border-slate-600 shadow-xs font-semibold text-sm flex items-center justify-center gap-3 transition-all disabled:opacity-60 cursor-pointer"
+                      >
+                        {isGoogleSigningIn ? (
+                          <Loader2 className="w-5 h-5 animate-spin text-[#4285F4]" />
+                        ) : (
+                          <svg
+                            version="1.1"
+                            xmlns="http://www.w3.org/2000/svg"
+                            viewBox="0 0 48 48"
+                            className="w-5 h-5 block shrink-0"
+                          >
+                            <path
+                              fill="#EA4335"
+                              d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                            />
+                            <path
+                              fill="#4285F4"
+                              d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                            />
+                            <path
+                              fill="#FBBC05"
+                              d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                            />
+                            <path
+                              fill="#34A853"
+                              d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                            />
+                            <path fill="none" d="M0 0h48v48H0z" />
+                          </svg>
+                        )}
+                        <span>
+                          {isGoogleSigningIn
+                            ? isSwahili
+                              ? 'Inathibitisha akaunti ya Google...'
+                              : 'Signing in with Google...'
+                            : isSwahili
+                              ? 'Ingia na Google (Sign in with Google)'
+                              : 'Sign in with Google'}
+                        </span>
+                      </button>
+
+                      {typeof window !== 'undefined' && window.self === window.top && (
+                        <div className="text-center">
+                          <button
+                            type="button"
+                            onClick={handleGoogleOwnerLoginRedirect}
+                            disabled={isGoogleSigningIn}
+                            className="text-[11px] font-semibold text-slate-500 hover:text-[#007AFF] dark:text-slate-400 hover:underline transition-colors disabled:opacity-60 cursor-pointer"
+                          >
+                            {isSwahili
+                              ? 'Pop-up imezuiwa? Ingia na Google bila Pop-up (Redirect)'
+                              : 'Pop-up blocked? Sign in with Google (Redirect)'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
 
                     {/* Forgot Password Link */}
                     <div className="text-center pt-1">
@@ -1509,6 +1731,22 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
                           onChange={(e) => setRegBusinessName(e.target.value)}
                           placeholder="Mfano: City Supermarket au Express Car Wash"
                           className="w-full px-4 py-3 rounded-xl border-2 border-slate-200 dark:border-slate-700 focus:border-[#007AFF] focus:ring-2 focus:ring-[#007AFF]/20 text-slate-900 dark:text-white bg-transparent text-sm outline-none transition-all font-semibold"
+                        />
+                      </div>
+
+                      {/* Business Location (Used as Default Main Branch Location) */}
+                      <div className="relative">
+                        <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 absolute -top-2.5 left-4 bg-white dark:bg-slate-900 px-1.5 z-10">
+                          {isSwahili ? 'Eneo / Mtaa wa Biashara (Location)' : 'Business Location (Main Branch)'} *
+                        </label>
+                        <MapPin className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          required
+                          value={regAddress}
+                          onChange={(e) => setRegAddress(e.target.value)}
+                          placeholder={isSwahili ? 'Mfano: Sinza, Dar es Salaam / Arusha Mjini' : 'e.g. Sinza, Dar es Salaam / Arusha'}
+                          className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 focus:border-[#007AFF] focus:ring-2 focus:ring-[#007AFF]/20 text-slate-900 dark:text-white bg-transparent text-sm outline-none transition-all font-medium"
                         />
                       </div>
 

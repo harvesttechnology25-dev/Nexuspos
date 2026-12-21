@@ -4139,5 +4139,277 @@ export async function closeMySQLPool(): Promise<void> {
   }
 }
 
+export interface FullSystemPartitionBundle {
+  tenantId: string;
+  businessType: string;
+  store: any;
+}
+
+export interface FullSystemUploadedImage {
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  base64Data: string;
+}
+
+export interface FullSystemBackupInput {
+  partitions: FullSystemPartitionBundle[];
+  platformSettings?: any;
+  transactions?: any[];
+  visitorLogs?: any[];
+  uploadedImages?: FullSystemUploadedImage[];
+  generatedAt?: string;
+}
+
+const KNOWN_SYSTEM_BTYPES = ['RETAIL', 'RESTAURANT', 'PHARMACY', 'CAR_WASH', 'STATIONERY', 'MICROFINANCE'];
+
+function parseSystemStoreKey(key: string): { tenantId: string; businessType: string } | null {
+  if (!key || typeof key !== 'string') return null;
+  const trimmed = key.trim();
+  if (!trimmed.startsWith('main_store_')) return null;
+  const rest = trimmed.slice('main_store_'.length);
+  for (const bType of KNOWN_SYSTEM_BTYPES) {
+    if (rest === bType) {
+      return { tenantId: DEFAULT_MYSQL_TENANT_ID, businessType: bType };
+    }
+    if (rest.endsWith(`_${bType}`)) {
+      const tenantPart = rest.slice(0, rest.length - bType.length - 1);
+      if (tenantPart) {
+        return { tenantId: normalizeTenantId(tenantPart), businessType: bType };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Discovers all tenant/businessType partitions currently stored in MySQL `nexus_system_store`
+ */
+export async function listAllMySQLStorePartitions(): Promise<Array<{ tenantId: string; businessType: string }>> {
+  try {
+    if (!isConnected && !pool) return [];
+    const activePool = await getMySQLPool();
+    if (!activePool) return [];
+    const [rows] = await activePool.query<any[]>(`SELECT id FROM nexus_system_store`);
+    const result: Array<{ tenantId: string; businessType: string }> = [];
+    const seen = new Set<string>();
+    for (const r of rows || []) {
+      const parsed = parseSystemStoreKey(String(r?.id || ''));
+      if (!parsed) continue;
+      const k = `${parsed.tenantId}::${parsed.businessType}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        result.push(parsed);
+      }
+    }
+    return result;
+  } catch (err: any) {
+    console.warn('[MySQL] listAllMySQLStorePartitions warning:', err?.message);
+    return [];
+  }
+}
+
+/**
+ * Generates a single complete standalone SQL dump covering ALL tenants, ALL business types,
+ * platform-wide settings/transactions/analytics, and uploaded product images for full-system backup.
+ */
+export function generateFullSystemSQLDump(bundle: FullSystemBackupInput): string {
+  const schemaOnly = generateSQLDump(undefined, 'RETAIL', DEFAULT_MYSQL_TENANT_ID);
+  const commitMarker = '\nCOMMIT;\n';
+  const commitIdx = schemaOnly.lastIndexOf(commitMarker);
+  const headerAndSchema = commitIdx >= 0 ? schemaOnly.slice(0, commitIdx) : schemaOnly;
+  const footer = commitIdx >= 0 ? schemaOnly.slice(commitIdx) : '\nCOMMIT;\n';
+
+  const escapePayload = (obj: any): string =>
+    JSON.stringify(obj ?? null).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+
+  const parts: string[] = [
+    `-- =======================================================\n` +
+    `-- NEXUS POS FULL-SYSTEM DATABASE BACKUP (ALL TENANTS, IMAGES & CONFIG)\n` +
+    `-- Generated At: ${bundle.generatedAt || new Date().toISOString()}\n` +
+    `-- Total Partitions: ${bundle.partitions.length}\n` +
+    `-- Uploaded Product Images: ${Array.isArray(bundle.uploadedImages) ? bundle.uploadedImages.length : 0}\n` +
+    `-- =======================================================\n`,
+    headerAndSchema,
+  ];
+
+  for (const part of bundle.partitions) {
+    const safeTenant = normalizeTenantId(part.tenantId);
+    const safeBType = String(part.businessType || 'RETAIL').toUpperCase();
+    const singleDump = generateSQLDump(part.store, safeBType, safeTenant);
+    const dataStartMarker = '\n-- Dumping data for table';
+    const snapshotMarker = '\n-- --------------------------------------------------------\n-- Dumping store snapshot into';
+    let startIdx = singleDump.indexOf(dataStartMarker);
+    if (startIdx === -1) startIdx = singleDump.indexOf(snapshotMarker);
+    const endIdx = singleDump.lastIndexOf(commitMarker);
+    if (startIdx >= 0) {
+      const slice = endIdx > startIdx ? singleDump.slice(startIdx, endIdx) : singleDump.slice(startIdx);
+      parts.push(
+        `\n-- =======================================================\n` +
+        `-- PARTITION: tenant=${safeTenant} | businessType=${safeBType}\n` +
+        `-- =======================================================\n` +
+        slice
+      );
+    }
+  }
+
+  parts.push(
+    `\n-- =======================================================\n` +
+    `-- PLATFORM-WIDE CONFIGURATION, TRANSACTIONS, ANALYTICS & PRODUCT IMAGES\n` +
+    `-- =======================================================\n`
+  );
+
+  if (bundle.platformSettings && typeof bundle.platformSettings === 'object') {
+    parts.push(
+      `INSERT INTO \`nexus_system_store\` (\`id\`, \`payload\`, \`updated_at\`) ` +
+      `VALUES ('__platform_settings__', '${escapePayload(bundle.platformSettings)}', NOW()) ` +
+      `ON DUPLICATE KEY UPDATE \`payload\` = VALUES(\`payload\`), \`updated_at\` = NOW();\n`
+    );
+  }
+  if (Array.isArray(bundle.transactions)) {
+    parts.push(
+      `INSERT INTO \`nexus_system_store\` (\`id\`, \`payload\`, \`updated_at\`) ` +
+      `VALUES ('__platform_transactions__', '${escapePayload(bundle.transactions)}', NOW()) ` +
+      `ON DUPLICATE KEY UPDATE \`payload\` = VALUES(\`payload\`), \`updated_at\` = NOW();\n`
+    );
+  }
+  if (Array.isArray(bundle.visitorLogs)) {
+    parts.push(
+      `INSERT INTO \`nexus_system_store\` (\`id\`, \`payload\`, \`updated_at\`) ` +
+      `VALUES ('__platform_visitor_logs__', '${escapePayload(bundle.visitorLogs)}', NOW()) ` +
+      `ON DUPLICATE KEY UPDATE \`payload\` = VALUES(\`payload\`), \`updated_at\` = NOW();\n`
+    );
+  }
+  if (Array.isArray(bundle.uploadedImages) && bundle.uploadedImages.length > 0) {
+    for (const img of bundle.uploadedImages) {
+      if (!img?.fileName || !img?.base64Data) continue;
+      const safeKey = `__upload_img__${String(img.fileName).replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 120)}`;
+      parts.push(
+        `INSERT INTO \`nexus_system_store\` (\`id\`, \`payload\`, \`updated_at\`) ` +
+        `VALUES ('${safeKey}', '${escapePayload(img)}', NOW()) ` +
+        `ON DUPLICATE KEY UPDATE \`payload\` = VALUES(\`payload\`), \`updated_at\` = NOW();\n`
+      );
+    }
+  }
+
+  parts.push(footer);
+  return parts.join('\n');
+}
+
+/**
+ * Safely parses a full-system .sql backup IN MEMORY (zero raw DDL/unscoped SQL execution).
+ * Extracts all tenant/businessType partitions plus platform settings, transactions, visitor logs, and uploaded images.
+ */
+export function parseFullSystemSQLDump(sqlScript: string): {
+  partitions: FullSystemPartitionBundle[];
+  platformSettings?: any;
+  transactions?: any[];
+  visitorLogs?: any[];
+  uploadedImages?: FullSystemUploadedImage[];
+  statementCount: number;
+} {
+  const statements = splitSQLStatements(sqlScript);
+  const partitions: FullSystemPartitionBundle[] = [];
+  const uploadedImages: FullSystemUploadedImage[] = [];
+  const seenKeys = new Set<string>();
+  let platformSettings: any = undefined;
+  let transactions: any[] | undefined = undefined;
+  let visitorLogs: any[] | undefined = undefined;
+  let statementCount = 0;
+
+  for (const stmt of statements) {
+    const insertMatch = stmt.match(
+      /^(?:INSERT(?:\s+IGNORE)?|REPLACE)\s+INTO\s+(?:`?[a-zA-Z0-9_]+`?\.)?`?(nexus_system_store)`?\s*(?:\(([^)]+)\))?\s+VALUES\s+([\s\S]*?)(?:\s+ON\s+DUPLICATE\s+KEY\s+UPDATE[\s\S]*)?$/i
+    );
+    if (!insertMatch) continue;
+
+    const colsRaw = insertMatch[2];
+    const valuesRaw = insertMatch[3];
+    const columns = colsRaw
+      ? colsRaw.split(',').map((col) => col.replace(/[`\s]/g, '').toLowerCase())
+      : null;
+
+    const tuples = parseSQLValueTuples(valuesRaw);
+    if (tuples.length === 0) continue;
+    statementCount++;
+
+    for (const tuple of tuples) {
+      let idVal: any;
+      let payloadVal: any;
+      if (columns && columns.length > 0) {
+        const idIdx = columns.indexOf('id');
+        const payloadIdx = columns.indexOf('payload');
+        idVal = idIdx >= 0 ? tuple[idIdx] : tuple[0];
+        payloadVal = payloadIdx >= 0 ? tuple[payloadIdx] : tuple[1];
+      } else {
+        idVal = tuple[0];
+        payloadVal = tuple[1];
+      }
+
+      const key = String(idVal ?? '').trim();
+      if (!key || typeof payloadVal !== 'string') continue;
+
+      try {
+        const parsed = JSON.parse(payloadVal);
+        if (key === '__platform_settings__' && parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          platformSettings = parsed;
+          continue;
+        }
+        if (key === '__platform_transactions__' && Array.isArray(parsed)) {
+          transactions = parsed;
+          continue;
+        }
+        if (key === '__platform_visitor_logs__' && Array.isArray(parsed)) {
+          visitorLogs = parsed;
+          continue;
+        }
+        if (key.startsWith('__upload_img__') && parsed && typeof parsed === 'object' && parsed.fileName && parsed.base64Data) {
+          uploadedImages.push({
+            fileName: String(parsed.fileName),
+            mimeType: String(parsed.mimeType || 'image/jpeg'),
+            sizeBytes: Number(parsed.sizeBytes || 0),
+            base64Data: String(parsed.base64Data),
+          });
+          continue;
+        }
+        const parsedKey = parseSystemStoreKey(key);
+        if (parsedKey && parsed && typeof parsed === 'object') {
+          const dedupe = `${parsedKey.tenantId}::${parsedKey.businessType}`;
+          if (!seenKeys.has(dedupe)) {
+            seenKeys.add(dedupe);
+            partitions.push({
+              tenantId: parsedKey.tenantId,
+              businessType: parsedKey.businessType,
+              store: parsed,
+            });
+          }
+        }
+      } catch {
+        // Ignore malformed JSON payload row
+      }
+    }
+  }
+
+  // Fallback for single-tenant relational-only SQL dumps
+  if (partitions.length === 0) {
+    const single = parseNexusSQLDumpToStore(sqlScript, 'RETAIL');
+    if (single.store) {
+      const tId = normalizeTenantId(single.store?.settings?.tenantId);
+      const bType = String(single.detectedBusinessType || 'RETAIL').toUpperCase();
+      partitions.push({ tenantId: tId, businessType: bType, store: single.store });
+      statementCount = Math.max(statementCount, single.statementCount);
+    }
+  }
+
+  return {
+    partitions,
+    platformSettings,
+    transactions,
+    visitorLogs,
+    uploadedImages: uploadedImages.length > 0 ? uploadedImages : undefined,
+    statementCount,
+  };
+}
+
 
 

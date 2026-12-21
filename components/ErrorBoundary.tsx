@@ -48,6 +48,25 @@ export class ErrorBoundary extends Component<Props, State> {
     console.error("Uncaught application error:", error, errorInfo);
     this.setState({ errorInfo });
 
+    try {
+      const payload = JSON.stringify({
+        type: 'react.ErrorBoundary',
+        message: error?.message || String(error),
+        stack: `${error?.stack || ''}\n${errorInfo?.componentStack || ''}`.slice(0, 1500),
+        url: typeof window !== 'undefined' ? window.location.href : '',
+      });
+      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        navigator.sendBeacon('/api/client-error', new Blob([payload], { type: 'application/json' }));
+      } else {
+        fetch('/api/client-error', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+          keepalive: true,
+        }).catch(() => {});
+      }
+    } catch {}
+
     // Silently auto-recover from dynamic module / chunk loading errors
     if (isModuleLoadError(error)) {
       const reloaded = triggerSafeModuleReload(this.props.activePage);

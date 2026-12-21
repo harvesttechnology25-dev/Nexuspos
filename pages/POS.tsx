@@ -13,7 +13,7 @@ import CameraBarcodeScannerModal from '../components/CameraBarcodeScannerModal';
 import POSCustomerSelector from '../components/POSCustomerSelector';
 
 const POS: React.FC = () => {
-  const { products, categories, addProduct, updateProduct, addSale, updateSale, deleteSale, user, customers, users, formatPrice, settings, updateSettings, exchangeCredit, clearExchangeCredit, sales, t, showConfirm, showAlert } = useStore();
+  const { products, categories, addProduct, updateProduct, addSale, updateSale, deleteSale, user, customers, users, formatPrice, settings, updateSettings, exchangeCredit, clearExchangeCredit, sales, t, showConfirm, showAlert, activeBranchId } = useStore();
   
   if (settings.businessType === 'MICROFINANCE') {
     return <MicrofinancePOS />;
@@ -30,6 +30,13 @@ const POS: React.FC = () => {
   const [selectedCustomer, setSelectedCustomer] = useState<string>('');
   const [applyTax, setApplyTax] = useState(false);
   const [viewMode, setViewMode] = useState<'GRID' | 'LIST'>('GRID');
+
+  // Clear POS cart & filters whenever active branch changes to preserve strict branch isolation
+  useEffect(() => {
+    setCart([]);
+    setSelectedCustomer('');
+    setSelectedCategory('all');
+  }, [activeBranchId]);
   
   // Custom business type fields state
   const [diningOption, setDiningOption] = useState<'DINE_IN' | 'TAKE_AWAY'>('DINE_IN');

@@ -28,8 +28,8 @@ const LicenseGate: React.FC<LicenseGateProps> = ({ children }) => {
     }
   };
 
-  const isSwahili = settings.language === 'sw';
-  const planName = settings.subscription?.plan || 'Kifurushi cha Kawaida';
+  const isSwahili = settings?.language === 'sw';
+  const planName = settings?.subscription?.plan || 'Kifurushi cha Kawaida';
 
   return (
     <>
@@ -56,7 +56,7 @@ const LicenseGate: React.FC<LicenseGateProps> = ({ children }) => {
           </h1>
           <p className="text-gray-400 text-sm mb-6 max-w-sm mx-auto">
             {isSwahili
-              ? `Muda wa matumizi wa ${settings.storeName || 'Nexus POS'} umefikia kikomo. Tafadhali lipia kifurushi cha mwezi kwa M-Pesa, Tigo, Airtel au HaloPesa ili kuendelea kutumia mfumo.`
+              ? `Muda wa matumizi wa ${settings?.storeName || 'Nexus POS'} umefikia kikomo. Tafadhali lipia kifurushi cha mwezi kwa M-Pesa, Tigo, Airtel au HaloPesa ili kuendelea kutumia mfumo.`
               : 'Your active subscription period has ended. Renew now with mobile money (M-Pesa, Tigo, Airtel, HaloPesa) to unlock all professional features.'}
           </p>
 

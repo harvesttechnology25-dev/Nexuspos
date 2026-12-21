@@ -60,7 +60,10 @@ import {
   insertVisitorLogToMySQL,
   queryVisitorLogsFromMySQL,
   updateBusinessOwnerPasswordInMySQL,
-  deleteBusinessOwnerUserFromMySQL
+  deleteBusinessOwnerUserFromMySQL,
+  listAllMySQLStorePartitions,
+  generateFullSystemSQLDump,
+  parseFullSystemSQLDump
 } from "./server/mysql.ts";
 import {
   MemoryCache,
@@ -123,6 +126,12 @@ async function startServer() {
   app.use("/api/analyze", apiSensitiveLimiter);
   app.use("/api/database/reset", apiSensitiveLimiter);
   app.use("/api/database/import-sql", apiSensitiveLimiter);
+  app.use("/api/vendor/sms/config", apiSensitiveLimiter);
+  app.use("/api/vendor/sms/pool/topup", apiSensitiveLimiter);
+  app.use("/api/vendor/sms/allocate", apiSensitiveLimiter);
+  app.use("/api/vendor/sms/test", apiSensitiveLimiter);
+  app.use("/api/sms/purchase/initiate", apiSensitiveLimiter);
+  app.use("/api/sms/send", apiSensitiveLimiter);
 
   // Security Headers & HTTPS Enforcement Middleware
   app.use((req, res, next) => {
@@ -141,6 +150,8 @@ async function startServer() {
     res.setHeader("X-Content-Type-Options", "nosniff");
     // Referrer Policy
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    // Allow Google Sign-In popups to complete OAuth flow cleanly
+    res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
     // XSS Protection for legacy browsers
     res.setHeader("X-XSS-Protection", "1; mode=block");
 
@@ -460,6 +471,167 @@ async function startServer() {
       } catch {}
     }
     return entries;
+  }
+
+  let cleanupLeakedDefaultPromise: Promise<void> | null = null;
+
+  async function cleanupLeakedTenantUsersFromDefault(): Promise<void> {
+    if (cleanupLeakedDefaultPromise) return cleanupLeakedDefaultPromise;
+    cleanupLeakedDefaultPromise = (async () => {
+      try {
+        const allPartitions = await listAllTenantPartitions();
+        const nonDefaultPartitions = allPartitions.filter((p) => p.tenantId !== DEFAULT_TENANT_ID);
+        if (nonDefaultPartitions.length === 0) return;
+
+        const SYSTEM_RESERVED_IDS = new Set(["1", "2", "3", "admin", "vendor"]);
+        const realTenantUserIds = new Set<string>();
+        const realTenantUserKeys = new Set<string>();
+        const realTenantStoreNames = new Set<string>();
+        const realTenantBranchIds = new Set<string>();
+
+        for (const part of nonDefaultPartitions) {
+          try {
+            const store = await loadCachedPartitionStore(part.businessType, part.tenantId);
+            if (!store || typeof store !== "object") continue;
+            const sName = String(store?.settings?.storeName || "").trim().toLowerCase();
+            if (sName && sName !== "nexus pos" && sName !== "nexus retail pos") {
+              realTenantStoreNames.add(sName);
+            }
+            const tenantBranches: any[] = Array.isArray(store?.settings?.branches) ? store.settings.branches : [];
+            for (const b of tenantBranches) {
+              const bid = String(b?.id || "").trim();
+              if (bid && bid !== "branch_main") {
+                realTenantBranchIds.add(bid);
+              }
+            }
+            const usersList: any[] = Array.isArray(store.users) ? store.users : [];
+            for (const u of usersList) {
+              if (!u || typeof u !== "object") continue;
+              const roleUpper = String(u.role || "").toUpperCase();
+              const uname = String(u.username || "").toLowerCase().trim();
+              if (roleUpper === "VENDOR" || uname === "vendor") continue;
+              const uid = String(u.id || "").trim();
+              if (uid && !SYSTEM_RESERVED_IDS.has(uid)) {
+                realTenantUserIds.add(uid);
+              }
+              const uBiz = String(u.businessName || store?.settings?.storeName || "").trim().toLowerCase();
+              if (uname && uBiz && uBiz !== "nexus pos") {
+                realTenantUserKeys.add(`${uname}::${uBiz}`);
+              }
+            }
+          } catch {}
+        }
+
+        if (realTenantUserIds.size === 0 && realTenantUserKeys.size === 0 && realTenantBranchIds.size === 0) return;
+
+        const defaultPartitions = allPartitions.filter((p) => p.tenantId === DEFAULT_TENANT_ID);
+        for (const defPart of defaultPartitions) {
+          try {
+            const defStore = await loadAuthoritativePartitionStoreForWrite(defPart.businessType, DEFAULT_TENANT_ID);
+            if (!defStore || typeof defStore !== "object") continue;
+            const defUsers: any[] = Array.isArray(defStore.users) ? defStore.users : [];
+            const defBranches: any[] = Array.isArray(defStore?.settings?.branches) ? defStore.settings.branches : [];
+            const defStoreName = String(defStore?.settings?.storeName || "").trim().toLowerCase();
+
+            const removedIds: string[] = [];
+            const cleanedUsers = defUsers.filter((u: any) => {
+              if (!u || typeof u !== "object") return false;
+              const roleUpper = String(u.role || "").toUpperCase();
+              const uname = String(u.username || "").toLowerCase().trim();
+              if (roleUpper === "VENDOR" || uname === "vendor") return true;
+              const isMasterAdmin =
+                roleUpper === "ADMIN" &&
+                uname === "admin" &&
+                !u.businessName &&
+                !u.userSubscription;
+              if (isMasterAdmin) return true;
+
+              const uid = String(u.id || "").trim();
+              const explicitTenant = typeof u.tenantId === "string" ? u.tenantId.trim() : "";
+              const uBiz = String(u.businessName || defStore?.settings?.storeName || "").trim().toLowerCase();
+
+              const hasForeignTenantId = Boolean(explicitTenant && explicitTenant !== DEFAULT_TENANT_ID);
+              const matchesRealTenantId = Boolean(uid && realTenantUserIds.has(uid));
+              const matchesRealTenantSignature = Boolean(uname && uBiz && realTenantUserKeys.has(`${uname}::${uBiz}`));
+
+              if (hasForeignTenantId || matchesRealTenantId || matchesRealTenantSignature) {
+                if (uid) removedIds.push(uid);
+                return false;
+              }
+              return true;
+            });
+
+            let removedBranchCount = 0;
+            const cleanedBranches = defBranches.filter((b: any) => {
+              if (!b || typeof b !== "object" || !b.id) return false;
+              const bid = String(b.id).trim();
+              const explicitBranchTenant = typeof b.tenantId === "string" ? b.tenantId.trim() : "";
+              const hasForeignBranchTenant = Boolean(explicitBranchTenant && explicitBranchTenant !== DEFAULT_TENANT_ID);
+              const matchesRealTenantBranch = Boolean(bid !== "branch_main" && realTenantBranchIds.has(bid));
+              if (hasForeignBranchTenant || matchesRealTenantBranch) {
+                removedBranchCount++;
+                return false;
+              }
+              return true;
+            });
+
+            const storeNameLeaked = Boolean(
+              removedIds.length > 0 &&
+              defStoreName &&
+              realTenantStoreNames.has(defStoreName)
+            );
+
+            if (removedIds.length === 0 && removedBranchCount === 0 && !storeNameLeaked) continue;
+
+            const nextDefBranches = removedBranchCount > 0 ? cleanedBranches : defBranches;
+            const curActiveBranchId = String(defStore?.settings?.activeBranchId || "").trim();
+            const nextDefActiveBranchId =
+              nextDefBranches.length > 0 && !nextDefBranches.some((b: any) => b?.id === curActiveBranchId)
+                ? nextDefBranches[0].id
+                : curActiveBranchId;
+
+            const updatedDefStore = {
+              ...defStore,
+              users: cleanedUsers,
+              settings: {
+                ...(defStore.settings || {}),
+                tenantId: DEFAULT_TENANT_ID,
+                ...(removedBranchCount > 0 ? { branches: nextDefBranches, activeBranchId: nextDefActiveBranchId } : {}),
+                ...(storeNameLeaked ? { storeName: "Nexus POS" } : {}),
+              },
+            };
+
+            const sanitized = sanitizeServerStore(updatedDefStore, defPart.businessType, DEFAULT_TENANT_ID);
+            storeCache.set(`store:${DEFAULT_TENANT_ID}:${defPart.businessType}`, sanitized, 30000);
+            await Promise.all([
+              writePartitionFileAtomic(defPart.businessType, DEFAULT_TENANT_ID, sanitized),
+              isMySQLConnected() ? saveStoreSnapshotToMySQL(sanitized, defPart.businessType, DEFAULT_TENANT_ID).catch(() => false) : Promise.resolve(false),
+            ]);
+
+            if (isMySQLConnected() && removedIds.length > 0) {
+              try {
+                const pool = await getMySQLPool();
+                if (pool) {
+                  for (const rid of removedIds) {
+                    await pool.query(
+                      `DELETE FROM nexus_users WHERE tenant_id = ? AND business_type = ? AND id = ?`,
+                      [DEFAULT_TENANT_ID, defPart.businessType, rid]
+                    );
+                  }
+                }
+              } catch {}
+            }
+
+            console.log(
+              `[TenantIsolation] Cleaned ${removedIds.length} leaked user(s) and ${removedBranchCount} leaked branch(es) from default/${defPart.businessType}.`
+            );
+          } catch {}
+        }
+      } finally {
+        cleanupLeakedDefaultPromise = null;
+      }
+    })();
+    return cleanupLeakedDefaultPromise;
   }
 
   function createUniqueTenantId(prefix = "ten"): string {
@@ -998,6 +1170,43 @@ async function startServer() {
           .map((e: any) => ({ ...e, businessType: bType, tenantId: safeTenant }))
       : [];
 
+    const branchTransfers = Array.isArray(data.branchTransfers)
+      ? data.branchTransfers.filter((bt: any) => bt && (!bt.businessType || bt.businessType === bType))
+          .map((bt: any) => ({ ...bt, businessType: bType, tenantId: safeTenant }))
+      : [];
+
+    const existingSettings = data.settings && typeof data.settings === "object" ? data.settings : {};
+    const ownerAdmin = Array.isArray(data.users)
+      ? data.users.find((u: any) => u && String(u.role || "").toUpperCase() === "ADMIN" && String(u.username || "").toLowerCase() !== "vendor")
+      : null;
+
+    const rawBranches = Array.isArray(existingSettings.branches)
+      ? existingSettings.branches.filter((b: any) => {
+          if (!b || typeof b !== "object" || !b.id) return false;
+          // Reject any branch explicitly stamped with a foreign tenantId
+          if (typeof b.tenantId === "string" && b.tenantId.trim() && b.tenantId.trim() !== safeTenant) {
+            return false;
+          }
+          return true;
+        }).map((b: any) => ({ ...b, tenantId: safeTenant }))
+      : [];
+
+    const effectiveBranches = rawBranches.length > 0
+      ? rawBranches
+      : createDefaultTenantBranches({
+          tenantId: safeTenant,
+          storeName: existingSettings.storeName || ownerAdmin?.businessName,
+          phone: existingSettings.storePhone || ownerAdmin?.phone,
+          email: existingSettings.storeEmail || ownerAdmin?.email,
+          address: existingSettings.storeAddress || ownerAdmin?.address,
+          managerName: ownerAdmin?.name || ownerAdmin?.username,
+        });
+
+    const requestedActiveBranchId = String(existingSettings.activeBranchId || "").trim();
+    const effectiveActiveBranchId = effectiveBranches.some((b: any) => b.id === requestedActiveBranchId)
+      ? requestedActiveBranchId
+      : effectiveBranches[0].id;
+
     return {
       ...data,
       products,
@@ -1005,12 +1214,42 @@ async function startServer() {
       sales,
       customers,
       expenses,
+      branchTransfers,
       settings: {
-        ...(data.settings || {}),
+        ...existingSettings,
         businessType: bType,
-        tenantId: safeTenant
+        tenantId: safeTenant,
+        branches: effectiveBranches,
+        activeBranchId: effectiveActiveBranchId,
       }
     };
+  }
+
+  function createDefaultTenantBranches(opts: {
+    tenantId: string;
+    storeName?: string;
+    phone?: string;
+    email?: string;
+    address?: string;
+    managerName?: string;
+    createdAt?: string;
+  }) {
+    const cleanName = String(opts.storeName || "").trim();
+    return [
+      {
+        id: "branch_main",
+        tenantId: opts.tenantId,
+        name: cleanName ? `${cleanName} (Tawi Kuu)` : "Tawi Kuu (Headquarters)",
+        code: "BR-01",
+        phone: String(opts.phone || ""),
+        email: String(opts.email || ""),
+        address: String(opts.address || "Tanzania"),
+        managerName: String(opts.managerName || "Meneja Mkuu"),
+        isMain: true,
+        status: "ACTIVE",
+        createdAt: opts.createdAt || new Date().toISOString(),
+      },
+    ];
   }
 
   // Factory reset MySQL database tables & partition file strictly for requested tenant & business type
@@ -1089,8 +1328,78 @@ async function startServer() {
     const isDefaultAddr =
       !address ||
       address === "Kariakoo, Dar es Salaam" ||
-      address === "Dar es Salaam, Tanzania";
+      address === "Dar es Salaam, Tanzania" ||
+      address === "Tanzania";
     return id === "branch_main" && isDefaultName && (!code || code === "BR-01") && isDefaultAddr;
+  }
+
+  async function collectForeignBranchIds(targetTenant: string): Promise<Set<string>> {
+    const foreignIds = new Set<string>();
+    const safeTarget = validateTenantId(targetTenant, DEFAULT_TENANT_ID);
+    try {
+      const allParts = await listAllTenantPartitions();
+      for (const part of allParts) {
+        if (part.tenantId === safeTarget) continue;
+        try {
+          const otherStore = await loadCachedPartitionStore(part.businessType, part.tenantId);
+          const otherBranches: any[] = Array.isArray(otherStore?.settings?.branches)
+            ? otherStore.settings.branches
+            : [];
+          for (const b of otherBranches) {
+            const bid = String(b?.id || "").trim();
+            if (bid && bid !== "branch_main") {
+              foreignIds.add(bid);
+            }
+          }
+        } catch {}
+      }
+    } catch {}
+    return foreignIds;
+  }
+
+  function filterIncomingBranchesForTenant(
+    incomingBranches: any,
+    targetTenant: string,
+    existingBranches: any,
+    foreignBranchIds: Set<string>
+  ): any[] | undefined {
+    if (!Array.isArray(incomingBranches)) return undefined;
+    const safeTarget = validateTenantId(targetTenant, DEFAULT_TENANT_ID);
+    const existingIds = new Set<string>(
+      Array.isArray(existingBranches)
+        ? existingBranches
+            .filter((b: any) => b && typeof b === "object" && b.id)
+            .map((b: any) => String(b.id).trim())
+        : []
+    );
+
+    const seenIds = new Set<string>();
+    const cleaned = incomingBranches
+      .filter((b: any) => {
+        if (!b || typeof b !== "object" || !b.id) return false;
+        const bid = String(b.id).trim();
+        if (!bid || seenIds.has(bid)) return false;
+
+        const explicitTenant = typeof b.tenantId === "string" ? b.tenantId.trim() : "";
+        // Reject any branch explicitly stamped with another tenantId
+        if (explicitTenant && explicitTenant !== safeTarget) return false;
+
+        // Reject any non-default branch ID known to belong to another tenant
+        if (bid !== "branch_main" && foreignBranchIds.has(bid) && !existingIds.has(bid)) {
+          return false;
+        }
+
+        // For untagged non-default branches coming from stale client state, only allow if it already belongs to this tenant
+        if (!explicitTenant && bid !== "branch_main" && !existingIds.has(bid)) {
+          return false;
+        }
+
+        seenIds.add(bid);
+        return true;
+      })
+      .map((b: any) => ({ ...b, tenantId: safeTarget }));
+
+    return cleaned.length > 0 ? cleaned : undefined;
   }
 
   function pickRicherBranches(existingBranches: any, incomingBranches: any, allowExplicitOverwrite: boolean = false): any[] | undefined {
@@ -3699,7 +4008,9 @@ async function startServer() {
 
   // Save/Update store data strictly scoped to authorized tenantId + businessType
   app.post("/api/store", apiWriteLimiter, async (req, res) => {
-    const tenantId = resolveAuthorizedTenantId(req, res, undefined, { allowUnauthDefault: true });
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    const tenantId = resolveAuthorizedTenantId(req, res, undefined, { allowUnauthDefault: false });
     if (!tenantId) return;
     const bType = validateBusinessType(req.query.bType || req.body?.settings?.businessType, 'RETAIL');
     const sourceClientId = typeof req.headers["x-client-id"] === "string" ? req.headers["x-client-id"] : undefined;
@@ -3710,7 +4021,15 @@ async function startServer() {
         return res.status(400).json({ error: "Invalid store payload" });
       }
 
-      const authUser: AuthTokenPayload | null = (req as any).authUser || null;
+      // Cross-tenant contamination guard: reject payloads carrying a different tenantId in settings
+      const payloadSettingsTenant =
+        data.settings && typeof data.settings === "object" && typeof data.settings.tenantId === "string"
+          ? data.settings.tenantId.trim()
+          : "";
+      if (payloadSettingsTenant && payloadSettingsTenant !== tenantId && !isVendorSession(authUser)) {
+        return res.status(403).json({ error: "Cross-tenant store payload rejected." });
+      }
+
       const vendorCaller = isVendorSession(authUser);
       const deletedUserIdsHeader = typeof req.headers["x-deleted-user-ids"] === "string" ? req.headers["x-deleted-user-ids"] : "";
       const deletedUserIds = new Set(
@@ -3721,21 +4040,42 @@ async function startServer() {
       );
       const branchExplicitlyEdited = req.headers["x-branch-edited"] === "1";
 
+      // When writing to the default partition, strip any user explicitly stamped with a foreign ten_* tenantId
+      const cleanedIncomingUsers = Array.isArray(data.users)
+        ? data.users.filter((u: any) => {
+            if (!u || typeof u !== "object") return false;
+            if (tenantId === DEFAULT_TENANT_ID && typeof u.tenantId === "string" && u.tenantId.trim() && u.tenantId.trim() !== DEFAULT_TENANT_ID) {
+              return false;
+            }
+            return true;
+          })
+        : data.users;
+
       const existingStore = await loadAuthoritativePartitionStoreForWrite(bType, tenantId);
-      let mergedInput = data;
+      let mergedInput = { ...data, users: cleanedIncomingUsers };
 
       if (existingStore && typeof existingStore === "object") {
         const mergedUsers = mergeUsersPreservingExisting(
           existingStore.users,
-          data.users,
+          cleanedIncomingUsers,
           deletedUserIds,
           vendorCaller
         );
         const existingSettings = existingStore.settings && typeof existingStore.settings === "object" ? existingStore.settings : {};
         const incomingSettings = data.settings && typeof data.settings === "object" ? data.settings : {};
+        // Strictly reject foreign or untagged leaked branches before merging
+        const foreignBranchIds = Array.isArray(incomingSettings.branches)
+          ? await collectForeignBranchIds(tenantId)
+          : new Set<string>();
+        const cleanedIncomingBranches = filterIncomingBranchesForTenant(
+          incomingSettings.branches,
+          tenantId,
+          existingSettings.branches,
+          foreignBranchIds
+        );
         const safeBranches = pickRicherBranches(
           existingSettings.branches,
-          incomingSettings.branches,
+          cleanedIncomingBranches,
           branchExplicitlyEdited
         );
         const safeActiveBranchId =
@@ -3762,6 +4102,7 @@ async function startServer() {
           settings: {
             ...existingSettings,
             ...incomingSettings,
+            tenantId,
             ...(safeBranches ? { branches: safeBranches } : {}),
             ...(safeActiveBranchId ? { activeBranchId: safeActiveBranchId } : {}),
             ...(safeSubscription ? { subscription: safeSubscription } : {}),
@@ -3810,7 +4151,9 @@ async function startServer() {
 
   // Reconcile & merge offline client mutations safely with current server partition + MySQL
   app.post("/api/store/sync-offline", apiWriteLimiter, async (req, res) => {
-    const tenantId = resolveAuthorizedTenantId(req, res, undefined, { allowUnauthDefault: true });
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    const tenantId = resolveAuthorizedTenantId(req, res, undefined, { allowUnauthDefault: false });
     if (!tenantId) return;
     const bodyObj = req.body && typeof req.body === "object" ? req.body : {};
     const incomingData =
@@ -3824,6 +4167,14 @@ async function startServer() {
       return res.status(400).json({ error: "Invalid offline sync payload" });
     }
 
+    const incomingSettingsTenant =
+      incomingData.settings && typeof incomingData.settings === "object" && typeof incomingData.settings.tenantId === "string"
+        ? incomingData.settings.tenantId.trim()
+        : "";
+    if (incomingSettingsTenant && incomingSettingsTenant !== tenantId && !isVendorSession(authUser)) {
+      return res.status(403).json({ error: "Cross-tenant offline sync payload rejected." });
+    }
+
     const bType = validateBusinessType(
       req.query.bType || bodyObj.bType || bodyObj.businessType || incomingData?.settings?.businessType,
       "RETAIL"
@@ -3831,7 +4182,6 @@ async function startServer() {
     const deletedIds: Record<string, string[]> =
       bodyObj.deletedIds && typeof bodyObj.deletedIds === "object" ? bodyObj.deletedIds : {};
     const sourceClientId = typeof req.headers["x-client-id"] === "string" ? req.headers["x-client-id"] : undefined;
-    const authUser: AuthTokenPayload | null = (req as any).authUser || null;
     const vendorCaller = isVendorSession(authUser);
 
     res.setHeader("Content-Type", "application/json");
@@ -3955,15 +4305,33 @@ async function startServer() {
 
       const serverSettings = serverStore?.settings && typeof serverStore.settings === "object" ? serverStore.settings : {};
       const clientSettings = incomingData.settings && typeof incomingData.settings === "object" ? incomingData.settings : {};
+      const foreignOfflineBranchIds = Array.isArray(clientSettings.branches)
+        ? await collectForeignBranchIds(tenantId)
+        : new Set<string>();
+      const cleanedClientBranches = filterIncomingBranchesForTenant(
+        clientSettings.branches,
+        tenantId,
+        serverSettings.branches,
+        foreignOfflineBranchIds
+      );
       const safeOfflineBranches = pickRicherBranches(
         serverSettings.branches,
-        clientSettings.branches,
+        cleanedClientBranches,
         req.headers["x-branch-edited"] === "1"
       );
+      const safeOfflineActiveBranchId =
+        safeOfflineBranches && safeOfflineBranches.length > 0
+          ? (safeOfflineBranches.some((b: any) => b?.id === clientSettings.activeBranchId)
+              ? clientSettings.activeBranchId
+              : (safeOfflineBranches.some((b: any) => b?.id === serverSettings.activeBranchId)
+                  ? serverSettings.activeBranchId
+                  : safeOfflineBranches[0].id))
+          : (serverSettings.activeBranchId || clientSettings.activeBranchId);
       const mergedSettings: Record<string, any> = {
         ...serverSettings,
         ...clientSettings,
         ...(safeOfflineBranches ? { branches: safeOfflineBranches } : {}),
+        ...(safeOfflineActiveBranchId ? { activeBranchId: safeOfflineActiveBranchId } : {}),
         tenantId,
         businessType: bType,
       };
@@ -3995,6 +4363,7 @@ async function startServer() {
         attendanceRecords: mergeEntityArrays(serverStore?.attendanceRecords, incomingData.attendanceRecords, deletedIds.attendanceRecords),
         customerComplaints: mergeEntityArrays(serverStore?.customerComplaints, incomingData.customerComplaints, deletedIds.customerComplaints, "dateTime"),
         stockAdjustments: mergeEntityArrays(serverStore?.stockAdjustments, incomingData.stockAdjustments, deletedIds.stockAdjustments, "date"),
+        branchTransfers: mergeEntityArrays(serverStore?.branchTransfers, incomingData.branchTransfers, deletedIds.branchTransfers, "date"),
         logs: mergeEntityArrays(serverStore?.logs, incomingData.logs, deletedIds.logs, "timestamp").slice(0, 1000),
         settings: mergedSettings,
       };
@@ -4044,6 +4413,392 @@ async function startServer() {
     } catch (error: any) {
       console.error("Error merging offline store sync:", error);
       res.status(500).json({ error: "Imeshindwa kusawazisha data za offline kwenda server." });
+    }
+  });
+
+  // Atomic, server-verified cross-branch item/stock transfer endpoint
+  app.post("/api/branches/transfer", apiWriteLimiter, async (req, res) => {
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    const tenantId = resolveAuthorizedTenantId(req, res, undefined, { allowUnauthDefault: false });
+    if (!tenantId) return;
+    const bType = validateBusinessType(req.query.bType || req.body?.bType, "RETAIL");
+    const sourceClientId = typeof req.headers["x-client-id"] === "string" ? req.headers["x-client-id"] : undefined;
+    res.setHeader("Content-Type", "application/json");
+
+    try {
+      const { fromBranchId, toBranchId, items, notes, transferId, transferNumber } = req.body || {};
+      if (typeof fromBranchId !== "string" || typeof toBranchId !== "string" || !fromBranchId.trim() || !toBranchId.trim()) {
+        return res.status(400).json({ error: "fromBranchId and toBranchId are required." });
+      }
+      if (fromBranchId === toBranchId) {
+        return res.status(400).json({ error: "Source and destination branches must be different." });
+      }
+      if (!Array.isArray(items) || items.length === 0 || items.length > 200) {
+        return res.status(400).json({ error: "Provide between 1 and 200 valid items to transfer." });
+      }
+
+      const existingStore = await loadAuthoritativePartitionStoreForWrite(bType, tenantId);
+      if (!existingStore || typeof existingStore !== "object") {
+        return res.status(404).json({ error: "Store data not found for this business partition." });
+      }
+
+      const storeUsers: any[] = Array.isArray(existingStore.users) ? existingStore.users : [];
+      const callerRecord = storeUsers.find(
+        (u: any) =>
+          (authUser.userId && u?.id === authUser.userId) ||
+          (authUser.username && String(u?.username || "").toLowerCase().trim() === String(authUser.username).toLowerCase().trim())
+      );
+
+      if (!isVendorSession(authUser)) {
+        const role = String(callerRecord?.role || authUser.role || "").toUpperCase();
+        const perms: string[] = Array.isArray(callerRecord?.permissions) ? callerRecord.permissions : [];
+        if (role !== "ADMIN" && !perms.includes("manage_inventory") && !perms.includes("manage_settings")) {
+          return res.status(403).json({ error: "You do not have permission to transfer stock between branches." });
+        }
+        const explicitBranchIds: string[] =
+          Array.isArray(callerRecord?.allowedBranchIds) && callerRecord.allowedBranchIds.length > 0
+            ? callerRecord.allowedBranchIds
+            : callerRecord?.branchId
+            ? [callerRecord.branchId]
+            : [];
+        if (explicitBranchIds.length > 0 && !explicitBranchIds.includes(fromBranchId)) {
+          return res.status(403).json({ error: "You do not have access to transfer stock from this branch." });
+        }
+      }
+
+      const rawStoreBranches: any[] =
+        Array.isArray(existingStore.settings?.branches) && existingStore.settings.branches.length > 0
+          ? existingStore.settings.branches.filter((b: any) => {
+              if (!b || typeof b !== "object" || !b.id) return false;
+              const bt = typeof b.tenantId === "string" ? b.tenantId.trim() : "";
+              return !bt || bt === tenantId;
+            })
+          : [];
+      const storeBranches: any[] =
+        rawStoreBranches.length > 0
+          ? rawStoreBranches
+          : [{ id: "branch_main", tenantId, name: existingStore.settings?.storeName || "Tawi Kuu", code: "BR-01", isMain: true, status: "ACTIVE" }];
+
+      const fromBranch = storeBranches.find((b: any) => b?.id === fromBranchId);
+      const toBranch = storeBranches.find((b: any) => b?.id === toBranchId);
+      if (!fromBranch || !toBranch) {
+        return res.status(404).json({ error: "Source or destination branch does not exist." });
+      }
+
+      const mainBranch = storeBranches.find((b: any) => b?.isMain) || storeBranches[0];
+      const mainBranchId = mainBranch?.id || "branch_main";
+      const belongsToBranchServer = (itemBranchId: any, targetId: string) =>
+        itemBranchId ? itemBranchId === targetId : targetId === mainBranchId;
+
+      const existingTransfers: any[] = Array.isArray(existingStore.branchTransfers) ? [...existingStore.branchTransfers] : [];
+      const cleanTransferId = typeof transferId === "string" && transferId.trim()
+        ? transferId.trim().slice(0, 80)
+        : `trf_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`;
+
+      // Idempotency: if this transferId was already committed, return success cleanly without double-deducting
+      const duplicateTransfer = existingTransfers.find((t: any) => t?.id === cleanTransferId);
+      if (duplicateTransfer) {
+        const sanitizedExisting = sanitizeServerStore(existingStore, bType, tenantId);
+        return res.json({ success: true, duplicate: true, transfer: duplicateTransfer, store: sanitizedExisting });
+      }
+
+      // Aggregate and validate requested items
+      const aggregated = new Map<string, number>();
+      for (const rawItem of items) {
+        const pid = typeof rawItem?.productId === "string" ? rawItem.productId.trim() : "";
+        const qty = Number(rawItem?.quantity);
+        if (!pid || !Number.isFinite(qty) || qty <= 0 || qty > 1_000_000) {
+          return res.status(400).json({ error: "Each transfer item must have a valid productId and positive quantity." });
+        }
+        aggregated.set(pid, (aggregated.get(pid) || 0) + qty);
+      }
+
+      const nextProducts: any[] = Array.isArray(existingStore.products)
+        ? existingStore.products.map((p: any) =>
+            p && !p.branchId ? { ...p, branchId: mainBranchId, branchName: mainBranch?.name || "Tawi Kuu" } : { ...p }
+          )
+        : [];
+      const nextCategories: any[] = Array.isArray(existingStore.categories)
+        ? existingStore.categories.map((c: any) => (c && !c.branchId ? { ...c, branchId: mainBranchId } : { ...c }))
+        : [];
+      const nextAdjustments: any[] = Array.isArray(existingStore.stockAdjustments) ? [...existingStore.stockAdjustments] : [];
+      const nextLogs: any[] = Array.isArray(existingStore.logs) ? [...existingStore.logs] : [];
+
+      // Validate all items exist in source branch and have sufficient stock BEFORE mutating
+      const validated: Array<{ idx: number; product: any; quantity: number }> = [];
+      for (const [productId, quantity] of aggregated.entries()) {
+        const idx = nextProducts.findIndex((p: any) => p?.id === productId && belongsToBranchServer(p?.branchId, fromBranchId));
+        if (idx === -1) {
+          return res.status(400).json({ error: `Product ${productId} was not found in source branch "${fromBranch.name}".` });
+        }
+        const prod = nextProducts[idx];
+        if (prod.trackStock !== false && quantity > Number(prod.stock || 0)) {
+          return res.status(400).json({
+            error: `Insufficient stock for "${prod.name}" in "${fromBranch.name}" (available: ${prod.stock}, requested: ${quantity}).`,
+          });
+        }
+        validated.push({ idx, product: prod, quantity });
+      }
+
+      const nowIso = new Date().toISOString();
+      const safeTransferNumber =
+        typeof transferNumber === "string" && transferNumber.trim()
+          ? transferNumber.trim().slice(0, 40)
+          : `TRF-${nowIso.slice(0, 10).replace(/-/g, "")}-${Math.floor(1000 + Math.random() * 9000)}`;
+      const safeNotes = typeof notes === "string" ? notes.trim().slice(0, 500) : "";
+      const actorName = String(callerRecord?.name || authUser?.username || "Admin");
+      const actorId = String(callerRecord?.id || authUser?.userId || "system");
+      const transferItems: any[] = [];
+
+      for (const { idx, product: srcProd, quantity } of validated) {
+        const prevSrcStock = Number(srcProd.stock || 0);
+        let updatedBatches = Array.isArray(srcProd.batches) ? srcProd.batches.map((b: any) => ({ ...b })) : [];
+        if (srcProd.trackStock !== false && updatedBatches.length > 0) {
+          let rem = quantity;
+          updatedBatches.sort((a: any, b: any) => {
+            const da = a?.expiryDate ? new Date(a.expiryDate).getTime() : Infinity;
+            const db = b?.expiryDate ? new Date(b.expiryDate).getTime() : Infinity;
+            return da - db;
+          });
+          updatedBatches = updatedBatches.map((batch: any) => {
+            if (rem <= 0) return batch;
+            const d = Math.min(Number(batch.stock || 0), rem);
+            rem -= d;
+            return { ...batch, stock: Number(batch.stock || 0) - d };
+          });
+        }
+        const newSrcStock = srcProd.trackStock === false ? prevSrcStock : Math.max(0, prevSrcStock - quantity);
+        nextProducts[idx] = {
+          ...srcProd,
+          stock: newSrcStock,
+          batches: updatedBatches.length > 0 ? updatedBatches : undefined,
+          branchId: fromBranchId,
+          branchName: fromBranch.name,
+        };
+
+        nextAdjustments.unshift({
+          id: `ADJ-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+          productId: srcProd.id,
+          productName: srcProd.name,
+          sku: srcProd.sku || "",
+          type: "CUSTOM",
+          customReason: `Transfer Out to ${toBranch.name}`,
+          direction: "DECREASE",
+          quantity,
+          previousStock: prevSrcStock,
+          newStock: newSrcStock,
+          date: nowIso,
+          adjustedBy: actorName,
+          notes: `${safeTransferNumber}${safeNotes ? ` - ${safeNotes}` : ""}`,
+          costImpact: quantity * Number(srcProd.buyingPrice || 0),
+          branchId: fromBranchId,
+          branchName: fromBranch.name,
+          businessType: bType,
+        });
+
+        // Match or create category in destination branch
+        const sourceCat = nextCategories.find((c: any) => c?.id === srcProd.categoryId);
+        let destCategoryId = srcProd.categoryId;
+        if (sourceCat) {
+          const existingDestCat = nextCategories.find(
+            (c: any) =>
+              belongsToBranchServer(c?.branchId, toBranchId) &&
+              String(c?.name || "").trim().toLowerCase() === String(sourceCat.name || "").trim().toLowerCase()
+          );
+          if (existingDestCat) {
+            destCategoryId = existingDestCat.id;
+          } else {
+            const createdCat = {
+              id: `cat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              name: sourceCat.name,
+              businessType: bType,
+              tenantId,
+              branchId: toBranchId,
+              branchName: toBranch.name,
+            };
+            nextCategories.push(createdCat);
+            destCategoryId = createdCat.id;
+          }
+        }
+
+        // Match or create product in destination branch
+        const normSku = String(srcProd.sku || "").trim().toLowerCase();
+        const normName = String(srcProd.name || "").trim().toLowerCase();
+        const destIdx = nextProducts.findIndex(
+          (p: any) =>
+            belongsToBranchServer(p?.branchId, toBranchId) &&
+            ((normSku && String(p?.sku || "").trim().toLowerCase() === normSku) ||
+              String(p?.name || "").trim().toLowerCase() === normName)
+        );
+
+        let destinationProductId: string;
+        let prevDestStock = 0;
+        let newDestStock = quantity;
+
+        if (destIdx >= 0) {
+          const destProd = nextProducts[destIdx];
+          destinationProductId = destProd.id;
+          prevDestStock = Number(destProd.stock || 0);
+          newDestStock = destProd.trackStock === false ? prevDestStock : prevDestStock + quantity;
+          nextProducts[destIdx] = {
+            ...destProd,
+            stock: newDestStock,
+            branchId: toBranchId,
+            branchName: toBranch.name,
+          };
+        } else {
+          destinationProductId = `prod_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          const cloned = {
+            ...srcProd,
+            id: destinationProductId,
+            categoryId: destCategoryId,
+            stock: srcProd.trackStock === false ? Number(srcProd.stock || 0) : quantity,
+            openBalance: srcProd.trackStock === false ? Number(srcProd.openBalance || 0) : quantity,
+            batches: undefined,
+            businessType: bType,
+            tenantId,
+            branchId: toBranchId,
+            branchName: toBranch.name,
+          };
+          nextProducts.push(cloned);
+          prevDestStock = 0;
+          newDestStock = cloned.stock;
+        }
+
+        nextAdjustments.unshift({
+          id: `ADJ-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+          productId: destinationProductId,
+          productName: srcProd.name,
+          sku: srcProd.sku || "",
+          type: "CUSTOM",
+          customReason: `Transfer In from ${fromBranch.name}`,
+          direction: "INCREASE",
+          quantity,
+          previousStock: prevDestStock,
+          newStock: newDestStock,
+          date: nowIso,
+          adjustedBy: actorName,
+          notes: `${safeTransferNumber}${safeNotes ? ` - ${safeNotes}` : ""}`,
+          costImpact: quantity * Number(srcProd.buyingPrice || 0),
+          branchId: toBranchId,
+          branchName: toBranch.name,
+          businessType: bType,
+        });
+
+        transferItems.push({
+          sourceProductId: srcProd.id,
+          destinationProductId,
+          productName: srcProd.name,
+          sku: srcProd.sku || "",
+          unit: srcProd.unit,
+          quantity,
+          buyingPrice: Number(srcProd.buyingPrice || 0),
+          sellingPrice: Number(srcProd.price || 0),
+        });
+      }
+
+      const totalQuantity = transferItems.reduce((sum, it) => sum + Number(it.quantity || 0), 0);
+      const totalValue = transferItems.reduce(
+        (sum, it) => sum + Number(it.quantity || 0) * Number(it.buyingPrice || it.sellingPrice || 0),
+        0
+      );
+
+      const transferRecord = {
+        id: cleanTransferId,
+        transferNumber: safeTransferNumber,
+        fromBranchId,
+        fromBranchName: fromBranch.name,
+        toBranchId,
+        toBranchName: toBranch.name,
+        items: transferItems,
+        totalItemsCount: transferItems.length,
+        totalQuantity,
+        totalValue,
+        notes: safeNotes || undefined,
+        status: "COMPLETED",
+        transferredBy: actorName,
+        transferredById: actorId,
+        date: nowIso,
+        businessType: bType,
+        tenantId,
+      };
+
+      existingTransfers.unshift(transferRecord);
+
+      nextLogs.unshift(
+        {
+          id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: nowIso,
+          userId: actorId,
+          userName: actorName,
+          type: "INVENTORY",
+          description: `Transfer ${safeTransferNumber}: Received ${transferItems.length} item(s) (${totalQuantity} units) from ${fromBranch.name}`,
+          branchId: toBranchId,
+          branchName: toBranch.name,
+        },
+        {
+          id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: nowIso,
+          userId: actorId,
+          userName: actorName,
+          type: "INVENTORY",
+          description: `Transfer ${safeTransferNumber}: Sent ${transferItems.length} item(s) (${totalQuantity} units) to ${toBranch.name}`,
+          branchId: fromBranchId,
+          branchName: fromBranch.name,
+        }
+      );
+
+      const updatedRaw = {
+        ...existingStore,
+        products: nextProducts,
+        categories: nextCategories,
+        stockAdjustments: nextAdjustments,
+        branchTransfers: existingTransfers,
+        logs: nextLogs.slice(0, 1000),
+      };
+
+      const sanitized = sanitizeServerStore(updatedRaw, bType, tenantId);
+      const cacheEntry = storeCache.set(`store:${tenantId}:${bType}`, sanitized, 30000);
+      dbStatusCache.clear();
+
+      await Promise.all([
+        writePartitionFileAtomic(bType, tenantId, sanitized),
+        isMySQLConnected() ? saveStoreSnapshotToMySQL(sanitized, bType, tenantId) : Promise.resolve(false),
+      ]);
+
+      if (isMySQLConnected()) {
+        backgroundQueue.enqueue({
+          name: `mysql_relational_sync_${tenantId}_${bType}`,
+          dedupeKey: `mysql_relational_sync_${tenantId}_${bType}`,
+          maxRetries: 2,
+          handler: async () => {
+            await syncRelationalTablesOnly(sanitized, bType, tenantId);
+            dbStatusCache.clear();
+            return { tenantId, businessType: bType, syncedAt: new Date().toISOString() };
+          },
+        });
+      }
+
+      res.setHeader("ETag", cacheEntry.etag);
+      res.json({
+        success: true,
+        transfer: transferRecord,
+        etag: cacheEntry.etag,
+        store: sanitized,
+      });
+
+      broadcastUpdate({
+        type: "store_updated",
+        subType: "branch_transfer",
+        tenantId,
+        businessType: bType,
+        sourceClientId,
+        etag: cacheEntry.etag,
+      });
+    } catch (error: any) {
+      console.error("Error transferring items between branches:", error);
+      res.status(500).json({ error: "Imeshindwa kuhamisha bidhaa kati ya matawi." });
     }
   });
 
@@ -4166,12 +4921,33 @@ async function startServer() {
   });
 
   // Tenant-Scoped User Sync Endpoint (never touches users of other tenants!)
-  app.post("/api/admin/users/sync", async (req, res) => {
+  app.post("/api/admin/users/sync", apiWriteLimiter, async (req, res) => {
     try {
-      const tenantId = resolveAuthorizedTenantId(req, res, req.body?.tenantId || req.body?.user?.tenantId, { allowUnauthDefault: true });
+      const authUser = requireAuth(req, res);
+      if (!authUser) return;
+      const tenantId = resolveAuthorizedTenantId(req, res, req.body?.tenantId || req.body?.user?.tenantId, { allowUnauthDefault: false });
       if (!tenantId) return;
       const { action, user } = req.body;
       if (!user || !user.id) return res.status(400).json({ error: "Invalid user" });
+
+      if (!isVendorSession(authUser)) {
+        const isSelfUpdate = action === "UPDATE" && String(user.id) === String(authUser.userId);
+        const callerRole = String(authUser.role || "").toUpperCase();
+        if (!isSelfUpdate && callerRole !== "ADMIN") {
+          const primaryBType =
+            Array.isArray(authUser.allowedBusinessTypes) && authUser.allowedBusinessTypes.length > 0
+              ? validateBusinessType(authUser.allowedBusinessTypes[0], "RETAIL")
+              : "RETAIL";
+          const callerStore = await loadCachedPartitionStore(primaryBType, tenantId);
+          const callerRecord = Array.isArray(callerStore?.users)
+            ? callerStore.users.find((u: any) => String(u?.id || "") === String(authUser.userId))
+            : null;
+          const callerPerms: string[] = Array.isArray(callerRecord?.permissions) ? callerRecord.permissions : [];
+          if (!callerPerms.includes("manage_users")) {
+            return res.status(403).json({ error: "Huna ruhusa ya kusimamia akaunti za watumiaji." });
+          }
+        }
+      }
 
       const stampedUser = { ...user, tenantId };
       const allBTypes = ['RETAIL', 'RESTAURANT', 'PHARMACY', 'STATIONERY', 'MICROFINANCE', 'CAR_WASH'];
@@ -5071,20 +5847,24 @@ async function startServer() {
                 if (tx.status === "COMPLETED" && !tx.subscriptionApplied) {
                   tx.subscriptionApplied = true;
                   await saveDaliPayTransaction(tx);
-                  await applySubscriptionRenewal(
-                    tx.plan,
-                    tx.reference,
-                    tx.amount,
-                    tx.phone,
-                    tx.channel,
-                    {
-                      tenantId: tx.tenantId,
-                      businessType: tx.businessType,
-                      userId: tx.userId,
-                      username: tx.username,
-                      businessName: tx.businessName,
-                    }
-                  );
+                  if (tx.purpose === "SMS_PACKAGE") {
+                    await completeSmsPackageOrder(tx.reference, tx);
+                  } else {
+                    await applySubscriptionRenewal(
+                      tx.plan,
+                      tx.reference,
+                      tx.amount,
+                      tx.phone,
+                      tx.channel,
+                      {
+                        tenantId: tx.tenantId,
+                        businessType: tx.businessType,
+                        userId: tx.userId,
+                        username: tx.username,
+                        businessName: tx.businessName,
+                      }
+                    );
+                  }
                 } else {
                   await saveDaliPayTransaction(tx);
                 }
@@ -5188,20 +5968,24 @@ async function startServer() {
       if (tx.status === "COMPLETED" && !tx.subscriptionApplied) {
         tx.subscriptionApplied = true;
         await saveDaliPayTransaction(tx);
-        await applySubscriptionRenewal(
-          tx.plan,
-          tx.reference,
-          tx.amount,
-          tx.phone,
-          tx.channel,
-          {
-            tenantId: tx.tenantId,
-            businessType: tx.businessType,
-            userId: tx.userId,
-            username: tx.username,
-            businessName: tx.businessName,
-          }
-        );
+        if (tx.purpose === "SMS_PACKAGE") {
+          await completeSmsPackageOrder(tx.reference, tx);
+        } else {
+          await applySubscriptionRenewal(
+            tx.plan,
+            tx.reference,
+            tx.amount,
+            tx.phone,
+            tx.channel,
+            {
+              tenantId: tx.tenantId,
+              businessType: tx.businessType,
+              userId: tx.userId,
+              username: tx.username,
+              businessName: tx.businessName,
+            }
+          );
+        }
       } else {
         await saveDaliPayTransaction(tx);
       }
@@ -5233,6 +6017,1329 @@ async function startServer() {
       res.json(scoped);
     } catch (e: any) {
       res.status(500).json({ error: e.message });
+    }
+  });
+
+  // ==========================================
+  // VENDOR SMS AGGREGATOR POOL, PACKAGES & RESELLER PROXY
+  // Credentials remain strictly server-side; tenant balances are authoritative here.
+  // ==========================================
+  const SMS_CONFIG_FILE = path.join(process.cwd(), "sms_config.json");
+  const SMS_LEDGER_FILE = path.join(process.cwd(), "sms_ledger.json");
+  const ALLOWED_SMS_PROVIDERS = ["NEXTSMS", "BEEM", "AFRICASTALKING", "CUSTOM_HTTP"] as const;
+  type SmsProviderKind = typeof ALLOWED_SMS_PROVIDERS[number];
+
+  interface ServerSmsPackage {
+    id: string;
+    name: string;
+    description: string;
+    credits: number;
+    priceTZS: number;
+    active: boolean;
+    popular: boolean;
+    createdAt: string;
+    updatedAt?: string;
+  }
+
+  interface ServerSmsConfig {
+    enabled: boolean;
+    provider: SmsProviderKind;
+    senderId: string;
+    username: string;
+    apiKey: string;
+    apiSecret: string;
+    customUrl: string;
+    masterPoolBalance: number;
+    totalPurchasedFromAggregator: number;
+    totalAllocatedToUsers: number;
+    totalSentViaPool: number;
+    packages: ServerSmsPackage[];
+    updatedAt?: string;
+  }
+
+  interface ServerSmsLedger {
+    tenantBalances: Record<string, number>;
+    tenantStats: Record<string, { totalPurchasedCredits: number; totalSentCredits: number; lastActivityAt?: string }>;
+    transactions: any[];
+    pendingOrders: Record<string, any>;
+  }
+
+  let smsMutexChain: Promise<any> = Promise.resolve();
+  function runSmsAtomic<T>(fn: () => Promise<T>): Promise<T> {
+    const next = smsMutexChain.then(fn, fn);
+    smsMutexChain = next.catch(() => {});
+    return next;
+  }
+
+  function defaultSmsPackages(): ServerSmsPackage[] {
+    const now = new Date().toISOString();
+    return [
+      {
+        id: "sms_pkg_starter",
+        name: "Kifurushi cha Kuanzia (100 SMS)",
+        description: "Inafaa kwa maduka madogo na taarifa za wateja wa kila siku.",
+        credits: 100,
+        priceTZS: 3500,
+        active: true,
+        popular: false,
+        createdAt: now,
+      },
+      {
+        id: "sms_pkg_business",
+        name: "Kifurushi cha Biashara (500 SMS)",
+        description: "Chaguo maarufu kwa biashara zinazokua na kampeni za ofa.",
+        credits: 500,
+        priceTZS: 15000,
+        active: true,
+        popular: true,
+        createdAt: now,
+      },
+      {
+        id: "sms_pkg_pro",
+        name: "Kifurushi Kikubwa (1,000 SMS)",
+        description: "Bei nafuu zaidi kwa SMS moja kwa matawi na wateja wengi.",
+        credits: 1000,
+        priceTZS: 27000,
+        active: true,
+        popular: false,
+        createdAt: now,
+      },
+    ];
+  }
+
+  function normalizeSmsProvider(raw?: string): SmsProviderKind {
+    const upper = String(raw || "NEXTSMS").trim().toUpperCase();
+    if (upper === "BEEM" || upper === "BEEM_AFRICA") return "BEEM";
+    if (upper === "AFRICASTALKING" || upper === "AFRICAS_TALKING" || upper === "AT") return "AFRICASTALKING";
+    if (upper === "CUSTOM_HTTP" || upper === "CUSTOM") return "CUSTOM_HTTP";
+    return "NEXTSMS";
+  }
+
+  function getSmsProviderLabel(provider: SmsProviderKind): string {
+    switch (provider) {
+      case "BEEM": return "Beem Africa";
+      case "AFRICASTALKING": return "Africa's Talking";
+      case "CUSTOM_HTTP": return "Custom HTTP Gateway";
+      case "NEXTSMS":
+      default:
+        return "NextSMS";
+    }
+  }
+
+  function assertSafeSmsCustomUrl(rawUrl: string): string {
+    const trimmed = String(rawUrl || "").trim();
+    if (!trimmed) {
+      throw new Error("Weka HTTPS Endpoint URL ya SMS Aggregator.");
+    }
+    const parsed = assertSafeExternalUrl(trimmed);
+    if (parsed.protocol !== "https:") {
+      throw new Error("SMS Endpoint URL lazima itumie HTTPS.");
+    }
+    return parsed.toString();
+  }
+
+  async function loadSmsConfig(): Promise<ServerSmsConfig> {
+    if (fs.existsSync(SMS_CONFIG_FILE)) {
+      try {
+        const raw = await fs.promises.readFile(SMS_CONFIG_FILE, "utf-8");
+        if (raw.trim()) {
+          const parsed = JSON.parse(raw);
+          return {
+            enabled: parsed.enabled !== undefined ? Boolean(parsed.enabled) : true,
+            provider: normalizeSmsProvider(parsed.provider),
+            senderId: String(parsed.senderId || "").trim(),
+            username: String(parsed.username || "").trim(),
+            apiKey: String(parsed.apiKey || "").trim(),
+            apiSecret: String(parsed.apiSecret || "").trim(),
+            customUrl: String(parsed.customUrl || "").trim(),
+            masterPoolBalance: Math.max(0, Math.floor(Number(parsed.masterPoolBalance) || 0)),
+            totalPurchasedFromAggregator: Math.max(0, Math.floor(Number(parsed.totalPurchasedFromAggregator) || 0)),
+            totalAllocatedToUsers: Math.max(0, Math.floor(Number(parsed.totalAllocatedToUsers) || 0)),
+            totalSentViaPool: Math.max(0, Math.floor(Number(parsed.totalSentViaPool) || 0)),
+            packages: Array.isArray(parsed.packages) ? parsed.packages : defaultSmsPackages(),
+            updatedAt: parsed.updatedAt,
+          };
+        }
+      } catch (err) {
+        console.warn("[SMS Config] Failed to parse sms_config.json:", err);
+      }
+    }
+    return {
+      enabled: true,
+      provider: normalizeSmsProvider(process.env.SMS_PROVIDER),
+      senderId: String(process.env.SMS_SENDER_ID || "").trim(),
+      username: String(process.env.SMS_USERNAME || "").trim(),
+      apiKey: "",
+      apiSecret: "",
+      customUrl: String(process.env.SMS_CUSTOM_URL || "").trim(),
+      masterPoolBalance: 0,
+      totalPurchasedFromAggregator: 0,
+      totalAllocatedToUsers: 0,
+      totalSentViaPool: 0,
+      packages: defaultSmsPackages(),
+    };
+  }
+
+  async function saveSmsConfig(cfg: ServerSmsConfig): Promise<void> {
+    cfg.updatedAt = new Date().toISOString();
+    await writeJsonAtomic(SMS_CONFIG_FILE, cfg);
+  }
+
+  function resolveSmsRuntimeCredentials(cfg: ServerSmsConfig) {
+    const envProvider = (process.env.SMS_PROVIDER || "").trim();
+    const envSenderId = (process.env.SMS_SENDER_ID || "").trim();
+    const envUsername = (process.env.SMS_USERNAME || "").trim();
+    const envApiKey = (process.env.SMS_API_KEY || "").trim();
+    const envApiSecret = (process.env.SMS_API_SECRET || "").trim();
+    const envCustomUrl = (process.env.SMS_CUSTOM_URL || "").trim();
+
+    const provider = envProvider ? normalizeSmsProvider(envProvider) : cfg.provider;
+    const senderId = envSenderId || cfg.senderId;
+    const username = envUsername || cfg.username;
+    const apiKey = envApiKey || cfg.apiKey;
+    const apiSecret = envApiSecret || cfg.apiSecret;
+    const customUrl = envCustomUrl || cfg.customUrl;
+
+    let isConfigured = false;
+    if (senderId) {
+      if (provider === "NEXTSMS") isConfigured = Boolean(apiKey || (username && apiSecret));
+      else if (provider === "BEEM") isConfigured = Boolean(apiKey && apiSecret);
+      else if (provider === "AFRICASTALKING") isConfigured = Boolean(apiKey && username);
+      else if (provider === "CUSTOM_HTTP") isConfigured = Boolean(customUrl);
+    }
+
+    return {
+      enabled: cfg.enabled,
+      provider,
+      senderId,
+      username,
+      apiKey,
+      apiSecret,
+      customUrl,
+      configuredViaEnv: Boolean(envApiKey || envApiSecret),
+      isConfigured,
+    };
+  }
+
+  function sanitizeSmsConfigForVendor(cfg: ServerSmsConfig) {
+    const runtime = resolveSmsRuntimeCredentials(cfg);
+    return {
+      enabled: cfg.enabled,
+      provider: runtime.provider,
+      senderId: runtime.senderId,
+      username: runtime.username,
+      customUrl: runtime.customUrl,
+      hasApiKey: Boolean(runtime.apiKey),
+      hasApiSecret: Boolean(runtime.apiSecret),
+      isConfigured: runtime.isConfigured,
+      configuredViaEnv: runtime.configuredViaEnv,
+      masterPoolBalance: cfg.masterPoolBalance,
+      totalPurchasedFromAggregator: cfg.totalPurchasedFromAggregator,
+      totalAllocatedToUsers: cfg.totalAllocatedToUsers,
+      totalSentViaPool: cfg.totalSentViaPool,
+      updatedAt: cfg.updatedAt,
+    };
+  }
+
+  async function loadSmsLedger(): Promise<ServerSmsLedger> {
+    if (fs.existsSync(SMS_LEDGER_FILE)) {
+      try {
+        const raw = await fs.promises.readFile(SMS_LEDGER_FILE, "utf-8");
+        if (raw.trim()) {
+          const parsed = JSON.parse(raw);
+          return {
+            tenantBalances: parsed.tenantBalances && typeof parsed.tenantBalances === "object" ? parsed.tenantBalances : {},
+            tenantStats: parsed.tenantStats && typeof parsed.tenantStats === "object" ? parsed.tenantStats : {},
+            transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
+            pendingOrders: parsed.pendingOrders && typeof parsed.pendingOrders === "object" ? parsed.pendingOrders : {},
+          };
+        }
+      } catch (err) {
+        console.warn("[SMS Ledger] Failed to parse sms_ledger.json:", err);
+      }
+    }
+    return {
+      tenantBalances: {},
+      tenantStats: {},
+      transactions: [],
+      pendingOrders: {},
+    };
+  }
+
+  async function saveSmsLedger(ledger: ServerSmsLedger): Promise<void> {
+    ledger.transactions = ledger.transactions.slice(0, 5000);
+    await writeJsonAtomic(SMS_LEDGER_FILE, ledger);
+  }
+
+  function pushSmsTransaction(ledger: ServerSmsLedger, tx: any) {
+    ledger.transactions.unshift({
+      id: `sms_tx_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+      createdAt: new Date().toISOString(),
+      ...tx,
+    });
+  }
+
+  function calculateSmsSegments(text: string): number {
+    const content = String(text || "");
+    if (!content.length) return 0;
+    // Detect characters outside standard GSM-7 basic charset
+    const isUnicode = /[^\u0000-\u007F£¥èéùìòÇØøÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ€]/.test(content);
+    if (isUnicode) {
+      return content.length <= 70 ? 1 : Math.ceil(content.length / 67);
+    }
+    return content.length <= 160 ? 1 : Math.ceil(content.length / 153);
+  }
+
+  function normalizeSmsPhone(raw: string): string | null {
+    const digits = String(raw || "").replace(/[^0-9]/g, "");
+    if (!digits) return null;
+    if (digits.startsWith("255") && digits.length === 12) return digits;
+    if (digits.startsWith("0") && digits.length === 10 && (digits[1] === "6" || digits[1] === "7")) {
+      return `255${digits.slice(1)}`;
+    }
+    if (digits.length === 9 && (digits.startsWith("6") || digits.startsWith("7"))) {
+      return `255${digits}`;
+    }
+    if (digits.length >= 10 && digits.length <= 15) return digits;
+    return null;
+  }
+
+  async function dispatchSmsViaAggregator(
+    creds: ReturnType<typeof resolveSmsRuntimeCredentials>,
+    recipientE164Digits: string,
+    message: string
+  ): Promise<{ ok: boolean; error?: string; providerMessageId?: string }> {
+    try {
+      if (creds.provider === "NEXTSMS") {
+        const url = assertSafeExternalUrl("https://messaging-service.co.tz/api/sms/v1/text/single");
+        const headers: Record<string, string> = {
+          "Content-Type": "application/json",
+          "Accept": "application/json",
+        };
+        if (creds.username && (creds.apiSecret || creds.apiKey)) {
+          const pwd = creds.apiSecret || creds.apiKey;
+          headers["Authorization"] = `Basic ${Buffer.from(`${creds.username}:${pwd}`).toString("base64")}`;
+        } else {
+          headers["Authorization"] = `Bearer ${creds.apiKey}`;
+        }
+        const res = await fetchWithTimeout(
+          url.toString(),
+          {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              from: creds.senderId,
+              to: recipientE164Digits,
+              text: message,
+            }),
+          },
+          15000
+        );
+        const data: any = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          return { ok: false, error: data?.message || data?.error || `NextSMS HTTP ${res.status}` };
+        }
+        const msgEntry = Array.isArray(data?.messages) ? data.messages[0] : null;
+        const groupName = String(msgEntry?.status?.groupName || "").toUpperCase();
+        if (groupName === "REJECTED" || groupName === "UNDELIVERABLE") {
+          return { ok: false, error: msgEntry?.status?.description || "SMS rejected by NextSMS." };
+        }
+        return { ok: true, providerMessageId: msgEntry?.messageId || undefined };
+      }
+
+      if (creds.provider === "BEEM") {
+        const url = assertSafeExternalUrl("https://apisms.beem.africa/v1/send");
+        const authToken = Buffer.from(`${creds.apiKey}:${creds.apiSecret}`).toString("base64");
+        const res = await fetchWithTimeout(
+          url.toString(),
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Accept": "application/json",
+              "Authorization": `Basic ${authToken}`,
+            },
+            body: JSON.stringify({
+              source_addr: creds.senderId,
+              schedule_time: "",
+              encoding: 0,
+              message,
+              recipients: [{ recipient_id: 1, dest_addr: recipientE164Digits }],
+            }),
+          },
+          15000
+        );
+        const data: any = await res.json().catch(() => ({}));
+        if (!res.ok || (data?.successful === false)) {
+          return { ok: false, error: data?.message || `Beem HTTP ${res.status}` };
+        }
+        return { ok: true, providerMessageId: data?.request_id ? String(data.request_id) : undefined };
+      }
+
+      if (creds.provider === "AFRICASTALKING") {
+        const url = assertSafeExternalUrl("https://api.africastalking.com/version1/messaging");
+        const params = new URLSearchParams();
+        params.set("username", creds.username);
+        params.set("to", `+${recipientE164Digits}`);
+        params.set("message", message);
+        params.set("from", creds.senderId);
+        const res = await fetchWithTimeout(
+          url.toString(),
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/x-www-form-urlencoded",
+              "Accept": "application/json",
+              "apiKey": creds.apiKey,
+            },
+            body: params.toString(),
+          },
+          15000
+        );
+        const data: any = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          return { ok: false, error: data?.message || `Africa's Talking HTTP ${res.status}` };
+        }
+        const rec = data?.SMSMessageData?.Recipients?.[0];
+        if (rec && Number(rec.statusCode) >= 400) {
+          return { ok: false, error: rec.status || "Rejected by Africa's Talking." };
+        }
+        return { ok: true, providerMessageId: rec?.messageId || undefined };
+      }
+
+      // CUSTOM_HTTP
+      const safeCustomUrl = assertSafeSmsCustomUrl(creds.customUrl);
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+      };
+      if (creds.apiKey) {
+        headers["Authorization"] = `Bearer ${creds.apiKey}`;
+      }
+      if (creds.apiSecret) {
+        headers["X-API-Secret"] = creds.apiSecret;
+      }
+      const res = await fetchWithTimeout(
+        safeCustomUrl,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            to: recipientE164Digits,
+            from: creds.senderId,
+            sender_id: creds.senderId,
+            message,
+            username: creds.username || undefined,
+          }),
+        },
+        15000
+      );
+      if (!res.ok) {
+        const errData: any = await res.json().catch(() => ({}));
+        return { ok: false, error: errData?.message || errData?.error || `Gateway HTTP ${res.status}` };
+      }
+      return { ok: true };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || "Imeshindwa kuwasiliana na SMS Aggregator." };
+    }
+  }
+
+  async function resolveSmsTenantMetaList(ledger: ServerSmsLedger) {
+    const partitions = await listAllTenantPartitions();
+    const seen = new Map<string, any>();
+
+    for (const part of partitions) {
+      if (seen.has(part.tenantId)) continue;
+      try {
+        const pData = await readPartitionFileSafe(part.businessType, part.tenantId);
+        if (!pData || typeof pData !== "object") continue;
+        const users: any[] = Array.isArray(pData.users) ? pData.users : [];
+        const owner =
+          users.find((u: any) => {
+            const role = String(u?.role || "").toUpperCase();
+            return role === "OWNER" || role === "ADMIN" || role === "SUPER_ADMIN";
+          }) ||
+          users.find((u: any) => String(u?.role || "").toUpperCase() !== "VENDOR") ||
+          null;
+
+        const tId = part.tenantId;
+        const stats = ledger.tenantStats[tId] || { totalPurchasedCredits: 0, totalSentCredits: 0 };
+        seen.set(tId, {
+          tenantId: tId,
+          businessName: String(pData.settings?.storeName || owner?.businessName || (tId === DEFAULT_TENANT_ID ? "Default Store" : tId)),
+          ownerName: String(owner?.name || owner?.username || "Owner"),
+          username: String(owner?.username || ""),
+          email: String(owner?.email || pData.settings?.storeEmail || ""),
+          phone: String(owner?.phone || pData.settings?.storePhone || ""),
+          businessType: validateBusinessType(pData.settings?.businessType || part.businessType, "RETAIL"),
+          smsBalance: Math.max(0, Math.floor(Number(ledger.tenantBalances[tId]) || 0)),
+          totalPurchasedCredits: Math.max(0, Math.floor(Number(stats.totalPurchasedCredits) || 0)),
+          totalSentCredits: Math.max(0, Math.floor(Number(stats.totalSentCredits) || 0)),
+          lastActivityAt: stats.lastActivityAt,
+        });
+      } catch {}
+    }
+
+    // Ensure any tenant present in ledger balances still appears even if partition was archived
+    for (const [tId, bal] of Object.entries(ledger.tenantBalances)) {
+      if (seen.has(tId)) continue;
+      const stats = ledger.tenantStats[tId] || { totalPurchasedCredits: 0, totalSentCredits: 0 };
+      seen.set(tId, {
+        tenantId: tId,
+        businessName: tId,
+        ownerName: tId,
+        username: "",
+        email: "",
+        phone: "",
+        businessType: "RETAIL",
+        smsBalance: Math.max(0, Math.floor(Number(bal) || 0)),
+        totalPurchasedCredits: Math.max(0, Math.floor(Number(stats.totalPurchasedCredits) || 0)),
+        totalSentCredits: Math.max(0, Math.floor(Number(stats.totalSentCredits) || 0)),
+        lastActivityAt: stats.lastActivityAt,
+      });
+    }
+
+    return Array.from(seen.values()).sort((a, b) => b.smsBalance - a.smsBalance || a.businessName.localeCompare(b.businessName));
+  }
+
+  async function readPartitionFileSafe(bType: string, tenantId: string): Promise<any | null> {
+    try {
+      const p = getPartitionFilePath(bType, tenantId);
+      if (!fs.existsSync(p)) return null;
+      const raw = await fs.promises.readFile(p, "utf-8");
+      if (!raw.trim()) return null;
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+
+  async function completeSmsPackageOrder(reference: string, txMeta?: any): Promise<{ completed: boolean; alreadyCompleted?: boolean; newBalance?: number }> {
+    return runSmsAtomic(async () => {
+      const ledger = await loadSmsLedger();
+      const order = ledger.pendingOrders[reference];
+      if (!order) {
+        return { completed: false };
+      }
+      if (order.status === "COMPLETED") {
+        return { completed: true, alreadyCompleted: true, newBalance: ledger.tenantBalances[order.tenantId] || 0 };
+      }
+
+      const cfg = await loadSmsConfig();
+      const credits = Math.max(1, Math.floor(Number(order.credits) || 0));
+      const tenantId = String(order.tenantId);
+
+      // Deduct from vendor master pool safely (never deny credits for an already-verified paid order)
+      const hadEnoughPool = cfg.masterPoolBalance >= credits;
+      const poolDeduction = Math.min(cfg.masterPoolBalance, credits);
+      cfg.masterPoolBalance = Math.max(0, cfg.masterPoolBalance - poolDeduction);
+      cfg.totalAllocatedToUsers += credits;
+      await saveSmsConfig(cfg);
+
+      const currentBal = Math.max(0, Math.floor(Number(ledger.tenantBalances[tenantId]) || 0));
+      const newBal = currentBal + credits;
+      ledger.tenantBalances[tenantId] = newBal;
+
+      const prevStats = ledger.tenantStats[tenantId] || { totalPurchasedCredits: 0, totalSentCredits: 0 };
+      ledger.tenantStats[tenantId] = {
+        totalPurchasedCredits: (prevStats.totalPurchasedCredits || 0) + credits,
+        totalSentCredits: prevStats.totalSentCredits || 0,
+        lastActivityAt: new Date().toISOString(),
+      };
+
+      order.status = "COMPLETED";
+      order.completedAt = new Date().toISOString();
+      if (txMeta?.dalipayReference) order.dalipayReference = txMeta.dalipayReference;
+      ledger.pendingOrders[reference] = order;
+
+      pushSmsTransaction(ledger, {
+        type: "PACKAGE_PURCHASE",
+        tenantId,
+        businessName: order.businessName || txMeta?.businessName || tenantId,
+        ownerName: order.ownerName || txMeta?.customerName || "",
+        creditsDelta: credits,
+        balanceAfter: newBal,
+        poolBalanceAfter: cfg.masterPoolBalance,
+        amountTZS: order.amountTZS,
+        packageId: order.packageId,
+        packageName: order.packageName,
+        paymentReference: reference,
+        note: hadEnoughPool
+          ? `Malipo yamethibitishwa (${order.provider || "DaliPay"})`
+          : `Malipo yamethibitishwa - Pool ilipungua kwa SMS ${credits - poolDeduction}, ongeza salio la Pool.`,
+        createdBy: "DALIPAY_VERIFIED",
+      });
+
+      await saveSmsLedger(ledger);
+      return { completed: true, newBalance: newBal };
+    });
+  }
+
+  // --- VENDOR SMS MANAGEMENT ROUTES (requireVendor strictly enforced) ---
+  app.get("/api/vendor/sms/overview", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const [cfg, ledger, globalSettings] = await Promise.all([
+        loadSmsConfig(),
+        loadSmsLedger(),
+        getGlobalServerSettings(),
+      ]);
+      const tenants = await resolveSmsTenantMetaList(ledger);
+      const daliPayCreds = resolveDaliPayRuntimeCredentials(globalSettings?.daliPayConfig);
+      res.json({
+        config: sanitizeSmsConfigForVendor(cfg),
+        packages: cfg.packages,
+        tenants,
+        transactions: ledger.transactions.slice(0, 300),
+        dalipayConfigured: daliPayCreds.isConfigured,
+      });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message || "Imeshindwa kupakia taarifa za SMS." });
+    }
+  });
+
+  app.post("/api/vendor/sms/config", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const body = req.body || {};
+      const updated = await runSmsAtomic(async () => {
+        const cfg = await loadSmsConfig();
+        const provider = normalizeSmsProvider(body.provider ?? cfg.provider);
+        const senderId = typeof body.senderId === "string" ? body.senderId.trim().slice(0, 15) : cfg.senderId;
+        const username = typeof body.username === "string" ? body.username.trim().slice(0, 120) : cfg.username;
+        const enabled = body.enabled !== undefined ? Boolean(body.enabled) : cfg.enabled;
+
+        let customUrl = cfg.customUrl;
+        if (typeof body.customUrl === "string") {
+          const rawUrl = body.customUrl.trim();
+          if (rawUrl) {
+            customUrl = assertSafeSmsCustomUrl(rawUrl);
+          } else if (provider !== "CUSTOM_HTTP") {
+            customUrl = "";
+          } else {
+            customUrl = "";
+          }
+        }
+        if (provider === "CUSTOM_HTTP" && customUrl) {
+          customUrl = assertSafeSmsCustomUrl(customUrl);
+        }
+
+        // Preserve existing secrets if left blank or masked
+        const incomingKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+        const incomingSecret = typeof body.apiSecret === "string" ? body.apiSecret.trim() : "";
+
+        cfg.enabled = enabled;
+        cfg.provider = provider;
+        cfg.senderId = senderId;
+        cfg.username = username;
+        cfg.customUrl = customUrl;
+        if (incomingKey && !isBrowserAutofilledVendorPassword(incomingKey)) {
+          cfg.apiKey = incomingKey;
+        }
+        if (incomingSecret && !isBrowserAutofilledVendorPassword(incomingSecret)) {
+          cfg.apiSecret = incomingSecret;
+        }
+
+        await saveSmsConfig(cfg);
+        return sanitizeSmsConfigForVendor(cfg);
+      });
+      res.json({ success: true, config: updated });
+    } catch (e: any) {
+      res.status(400).json({ error: e.message || "Imeshindwa kuhifadhi mipangilio ya SMS." });
+    }
+  });
+
+  app.post("/api/vendor/sms/pool/topup", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    const vendor = requireVendor(req, res);
+    if (!vendor) return;
+    try {
+      const credits = Math.floor(Number(req.body?.credits));
+      const costTZS = Math.max(0, Math.floor(Number(req.body?.costTZS) || 0));
+      const note = String(req.body?.note || "").trim().slice(0, 200);
+      if (!Number.isFinite(credits) || credits <= 0 || credits > 10_000_000) {
+        return res.status(400).json({ error: "Weka idadi sahihi ya SMS (zaidi ya 0)." });
+      }
+
+      const result = await runSmsAtomic(async () => {
+        const [cfg, ledger] = await Promise.all([loadSmsConfig(), loadSmsLedger()]);
+        cfg.masterPoolBalance += credits;
+        cfg.totalPurchasedFromAggregator += credits;
+        await saveSmsConfig(cfg);
+
+        pushSmsTransaction(ledger, {
+          type: "POOL_TOPUP",
+          creditsDelta: credits,
+          poolBalanceAfter: cfg.masterPoolBalance,
+          amountTZS: costTZS || undefined,
+          note: note || `SMS ${credits.toLocaleString()} zimeongezwa kwenye Pool Kuu`,
+          createdBy: vendor.username,
+        });
+        await saveSmsLedger(ledger);
+        return sanitizeSmsConfigForVendor(cfg);
+      });
+
+      res.json({ success: true, config: result });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message || "Imeshindwa kuongeza salio la SMS Pool." });
+    }
+  });
+
+  app.post("/api/vendor/sms/packages", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const name = String(req.body?.name || "").trim().slice(0, 80);
+      const description = String(req.body?.description || "").trim().slice(0, 240);
+      const credits = Math.floor(Number(req.body?.credits));
+      const priceTZS = Math.floor(Number(req.body?.priceTZS));
+      const active = req.body?.active !== undefined ? Boolean(req.body.active) : true;
+      const popular = Boolean(req.body?.popular);
+
+      if (!name) return res.status(400).json({ error: "Weka jina la kifurushi." });
+      if (!Number.isFinite(credits) || credits <= 0 || credits > 1_000_000) {
+        return res.status(400).json({ error: "Weka idadi sahihi ya SMS kwa kifurushi." });
+      }
+      if (!Number.isFinite(priceTZS) || priceTZS < 100 || priceTZS > 100_000_000) {
+        return res.status(400).json({ error: "Weka bei sahihi ya TZS (angalau TZS 100)." });
+      }
+
+      const packages = await runSmsAtomic(async () => {
+        const cfg = await loadSmsConfig();
+        const pkg: ServerSmsPackage = {
+          id: `sms_pkg_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+          name,
+          description,
+          credits,
+          priceTZS,
+          active,
+          popular,
+          createdAt: new Date().toISOString(),
+        };
+        cfg.packages.push(pkg);
+        await saveSmsConfig(cfg);
+        return cfg.packages;
+      });
+      res.json({ success: true, packages });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.put("/api/vendor/sms/packages/:id", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const pkgId = String(req.params.id || "").trim();
+      const packages = await runSmsAtomic(async () => {
+        const cfg = await loadSmsConfig();
+        const idx = cfg.packages.findIndex((p) => p.id === pkgId);
+        if (idx < 0) {
+          throw new Error("Kifurushi hakijapatikana.");
+        }
+        const prev = cfg.packages[idx];
+        const nextCredits = req.body?.credits !== undefined ? Math.floor(Number(req.body.credits)) : prev.credits;
+        const nextPrice = req.body?.priceTZS !== undefined ? Math.floor(Number(req.body.priceTZS)) : prev.priceTZS;
+        if (!Number.isFinite(nextCredits) || nextCredits <= 0 || nextCredits > 1_000_000) {
+          throw new Error("Idadi ya SMS si sahihi.");
+        }
+        if (!Number.isFinite(nextPrice) || nextPrice < 100 || nextPrice > 100_000_000) {
+          throw new Error("Bei ya TZS si sahihi (angalau TZS 100).");
+        }
+        cfg.packages[idx] = {
+          ...prev,
+          name: typeof req.body?.name === "string" && req.body.name.trim() ? req.body.name.trim().slice(0, 80) : prev.name,
+          description: typeof req.body?.description === "string" ? req.body.description.trim().slice(0, 240) : prev.description,
+          credits: nextCredits,
+          priceTZS: nextPrice,
+          active: req.body?.active !== undefined ? Boolean(req.body.active) : prev.active,
+          popular: req.body?.popular !== undefined ? Boolean(req.body.popular) : prev.popular,
+          updatedAt: new Date().toISOString(),
+        };
+        await saveSmsConfig(cfg);
+        return cfg.packages;
+      });
+      res.json({ success: true, packages });
+    } catch (e: any) {
+      res.status(e.message === "Kifurushi hakijapatikana." ? 404 : 400).json({ error: e.message });
+    }
+  });
+
+  app.delete("/api/vendor/sms/packages/:id", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const pkgId = String(req.params.id || "").trim();
+      const packages = await runSmsAtomic(async () => {
+        const cfg = await loadSmsConfig();
+        const before = cfg.packages.length;
+        cfg.packages = cfg.packages.filter((p) => p.id !== pkgId);
+        if (cfg.packages.length === before) {
+          throw new Error("Kifurushi hakijapatikana.");
+        }
+        await saveSmsConfig(cfg);
+        return cfg.packages;
+      });
+      res.json({ success: true, packages });
+    } catch (e: any) {
+      res.status(e.message === "Kifurushi hakijapatikana." ? 404 : 500).json({ error: e.message });
+    }
+  });
+
+  app.post("/api/vendor/sms/allocate", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    const vendor = requireVendor(req, res);
+    if (!vendor) return;
+    try {
+      const rawTenantId = String(req.body?.tenantId || "").trim();
+      const tenantId = validateTenantId(rawTenantId, "");
+      if (!tenantId) {
+        return res.status(400).json({ error: "Chagua mmiliki wa biashara sahihi." });
+      }
+      const mode: "ADD" | "DEDUCT" = req.body?.mode === "DEDUCT" ? "DEDUCT" : "ADD";
+      const credits = Math.floor(Number(req.body?.credits));
+      const amountTZS = Math.max(0, Math.floor(Number(req.body?.amountTZS) || 0));
+      const note = String(req.body?.note || "").trim().slice(0, 200);
+      const businessName = String(req.body?.businessName || tenantId).trim().slice(0, 100);
+      const ownerName = String(req.body?.ownerName || "").trim().slice(0, 100);
+      const returnToPool = req.body?.returnToPool !== false;
+
+      if (!Number.isFinite(credits) || credits <= 0 || credits > 1_000_000) {
+        return res.status(400).json({ error: "Weka idadi sahihi ya SMS (zaidi ya 0)." });
+      }
+
+      const result = await runSmsAtomic(async () => {
+        const [cfg, ledger] = await Promise.all([loadSmsConfig(), loadSmsLedger()]);
+        const currentBal = Math.max(0, Math.floor(Number(ledger.tenantBalances[tenantId]) || 0));
+
+        if (mode === "ADD") {
+          if (cfg.masterPoolBalance < credits) {
+            throw new Error(
+              `Salio la Pool Kuu halitoshi. Zimebaki SMS ${cfg.masterPoolBalance.toLocaleString()}, unajaribu kugawa ${credits.toLocaleString()}. Ongeza salio la Pool kwanza.`
+            );
+          }
+          cfg.masterPoolBalance -= credits;
+          cfg.totalAllocatedToUsers += credits;
+          const newBal = currentBal + credits;
+          ledger.tenantBalances[tenantId] = newBal;
+          const prevStats = ledger.tenantStats[tenantId] || { totalPurchasedCredits: 0, totalSentCredits: 0 };
+          ledger.tenantStats[tenantId] = {
+            totalPurchasedCredits: (prevStats.totalPurchasedCredits || 0) + credits,
+            totalSentCredits: prevStats.totalSentCredits || 0,
+            lastActivityAt: new Date().toISOString(),
+          };
+          pushSmsTransaction(ledger, {
+            type: "MANUAL_ALLOCATION",
+            tenantId,
+            businessName,
+            ownerName,
+            creditsDelta: credits,
+            balanceAfter: newBal,
+            poolBalanceAfter: cfg.masterPoolBalance,
+            amountTZS: amountTZS || undefined,
+            note: note || `Vendor amegawa SMS ${credits.toLocaleString()}`,
+            createdBy: vendor.username,
+          });
+          await Promise.all([saveSmsConfig(cfg), saveSmsLedger(ledger)]);
+          return { newBalance: newBal, config: sanitizeSmsConfigForVendor(cfg) };
+        }
+
+        // DEDUCT
+        if (currentBal < credits) {
+          throw new Error(
+            `Mmiliki huyu ana salio la SMS ${currentBal.toLocaleString()} pekee. Huwezi kupunguza ${credits.toLocaleString()}.`
+          );
+        }
+        const newBal = currentBal - credits;
+        ledger.tenantBalances[tenantId] = newBal;
+        if (returnToPool) {
+          cfg.masterPoolBalance += credits;
+          cfg.totalAllocatedToUsers = Math.max(0, cfg.totalAllocatedToUsers - credits);
+        }
+        const prevStats = ledger.tenantStats[tenantId] || { totalPurchasedCredits: 0, totalSentCredits: 0 };
+        ledger.tenantStats[tenantId] = {
+          ...prevStats,
+          lastActivityAt: new Date().toISOString(),
+        };
+        pushSmsTransaction(ledger, {
+          type: "MANUAL_DEDUCTION",
+          tenantId,
+          businessName,
+          ownerName,
+          creditsDelta: -credits,
+          balanceAfter: newBal,
+          poolBalanceAfter: cfg.masterPoolBalance,
+          note: note || (returnToPool ? "SMS zimepunguzwa na kurudishwa Pool Kuu" : "SMS zimepunguzwa na Vendor"),
+          createdBy: vendor.username,
+        });
+        await Promise.all([saveSmsConfig(cfg), saveSmsLedger(ledger)]);
+        return { newBalance: newBal, config: sanitizeSmsConfigForVendor(cfg) };
+      });
+
+      res.json({ success: true, ...result });
+    } catch (e: any) {
+      res.status(400).json({ error: e.message || "Imeshindwa kugawa SMS." });
+    }
+  });
+
+  app.post("/api/vendor/sms/test", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const phone = normalizeSmsPhone(req.body?.phone || "");
+      const message = String(req.body?.message || "Nexus POS: Majaribio ya muunganisho wa SMS Aggregator yamefanikiwa!").trim().slice(0, 320);
+      if (!phone) {
+        return res.status(400).json({ error: "Weka namba sahihi ya simu ya majaribio (mfano: 0754123456)." });
+      }
+      const cfg = await loadSmsConfig();
+      const creds = resolveSmsRuntimeCredentials(cfg);
+      if (!creds.isConfigured) {
+        return res.status(400).json({ error: "Kamilisha API credentials na Sender ID kabla ya kufanya majaribio." });
+      }
+      const dispatch = await dispatchSmsViaAggregator(creds, phone, message);
+      if (!dispatch.ok) {
+        return res.status(502).json({ success: false, error: dispatch.error || "SMS ya majaribio imeshindikana." });
+      }
+      res.json({ success: true, message: `SMS ya majaribio imetumwa kwenda +${phone} kupitia ${getSmsProviderLabel(creds.provider)}.` });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  // --- TENANT (BUSINESS OWNER) SMS WALLET, PACKAGE PURCHASE & SEND PROXY ---
+  app.get("/api/sms/wallet", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    const tenantId = resolveAuthorizedTenantId(req, res, undefined, { allowUnauthDefault: false });
+    if (!tenantId) return;
+    try {
+      const [cfg, ledger, globalSettings] = await Promise.all([
+        loadSmsConfig(),
+        loadSmsLedger(),
+        getGlobalServerSettings(),
+      ]);
+      const creds = resolveSmsRuntimeCredentials(cfg);
+      const daliPayCreds = resolveDaliPayRuntimeCredentials(globalSettings?.daliPayConfig);
+      const balance = Math.max(0, Math.floor(Number(ledger.tenantBalances[tenantId]) || 0));
+      const transactions = ledger.transactions.filter((t: any) => t.tenantId === tenantId).slice(0, 100);
+      const pendingOrders = Object.values(ledger.pendingOrders)
+        .filter((o: any) => o.tenantId === tenantId)
+        .sort((a: any, b: any) => String(b.createdAt).localeCompare(String(a.createdAt)))
+        .slice(0, 20);
+
+      res.json({
+        balance,
+        platformSmsReady: Boolean(creds.enabled && creds.isConfigured),
+        dalipayConfigured: daliPayCreds.isConfigured,
+        senderId: creds.senderId || "NEXUS",
+        providerLabel: getSmsProviderLabel(creds.provider),
+        masterPoolAvailable: cfg.masterPoolBalance,
+        packages: cfg.packages.filter((p) => p.active),
+        transactions,
+        pendingOrders,
+      });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message || "Imeshindwa kupakia salio la SMS." });
+    }
+  });
+
+  app.post("/api/sms/purchase/initiate", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    const tenantId = resolveAuthorizedTenantId(req, res, req.body?.tenantId, { allowUnauthDefault: false });
+    if (!tenantId) return;
+    try {
+      const packageId = String(req.body?.packageId || "").trim();
+      const phone = req.body?.phone;
+      const requestedProvider = req.body?.provider;
+      const businessName = String(req.body?.businessName || authUser.username || "Nexus POS Business").slice(0, 100);
+      const ownerName = String(req.body?.customerName || authUser.username || "Business Owner").slice(0, 80);
+
+      const accountNumber = formatTanzaniaAccountNumber(phone);
+      if (!accountNumber) {
+        return res.status(400).json({
+          error: "Namba ya simu si sahihi. Weka namba ya Tanzania yenye tarakimu 10 ikianza na 0 (mfano: 0754123456).",
+        });
+      }
+
+      const [cfg, globalSettings] = await Promise.all([loadSmsConfig(), getGlobalServerSettings()]);
+      const pkg = cfg.packages.find((p) => p.id === packageId && p.active);
+      if (!pkg) {
+        return res.status(404).json({ error: "Kifurushi cha SMS hakijapatikana au kimezimwa." });
+      }
+      if (cfg.masterPoolBalance < pkg.credits) {
+        return res.status(409).json({
+          error: "Samahani, salio la SMS kwenye mfumo mkuu halitoshi kwa kifurushi hiki kwa sasa. Tafadhali wasiliana na Vendor.",
+        });
+      }
+
+      const creds = resolveDaliPayRuntimeCredentials(globalSettings?.daliPayConfig);
+      if (!creds.isConfigured) {
+        return res.status(503).json({
+          error: "Malipo ya simu (DaliPay) bado hayajaunganishwa na Vendor. Tafadhali wasiliana na msimamizi wa mfumo.",
+        });
+      }
+
+      // Compute price and credits strictly from server-side package definition
+      const authoritativeAmount = Math.max(100, Math.floor(Number(pkg.priceTZS)));
+      const authoritativeCredits = Math.max(1, Math.floor(Number(pkg.credits)));
+      const provider = resolveDaliPayProvider(accountNumber, requestedProvider);
+      const channel = mapProviderToChannel(provider);
+      const externalId = `SMS-${generateDaliPayExternalId().slice(4)}`;
+      const callbackUrl = buildCallbackUrl(req, globalSettings?.daliPayConfig?.callbackUrl);
+      const collectionUrl = `${creds.baseUrl}/api/v1/collections`;
+      const safeEndpoint = assertSafeExternalUrl(collectionUrl);
+
+      const dalipayRes = await fetchWithTimeout(
+        safeEndpoint.toString(),
+        {
+          method: "POST",
+          headers: buildDaliPayHeaders(creds),
+          body: JSON.stringify({
+            account_number: accountNumber,
+            amount: authoritativeAmount,
+            currency: "TZS",
+            provider,
+            external_id: externalId,
+            customer_name: ownerName,
+            callback_url: callbackUrl,
+            webhook_url: callbackUrl,
+          }),
+        },
+        15000
+      );
+
+      const dalipayData: any = await dalipayRes.json().catch(() => ({}));
+      if (!dalipayRes.ok) {
+        const errMsg = dalipayData?.message || dalipayData?.error || `DaliPay ilikataa ombi (HTTP ${dalipayRes.status}).`;
+        return res.status(dalipayRes.status >= 400 && dalipayRes.status < 500 ? 400 : 502).json({ error: errMsg });
+      }
+
+      const d = dalipayData?.data || dalipayData || {};
+      const uuid = d.uuid || d.id || "";
+      const dalipayReference = d.reference || "";
+      const rawStatus = d.status || dalipayData?.status || "PENDING";
+      const normalizedStatus = normalizeDaliPayStatus(rawStatus);
+
+      const orderRecord = {
+        reference: externalId,
+        externalId,
+        uuid,
+        dalipayReference,
+        tenantId,
+        businessName,
+        ownerName,
+        packageId: pkg.id,
+        packageName: pkg.name,
+        credits: authoritativeCredits,
+        amountTZS: authoritativeAmount,
+        phone: accountNumber,
+        provider,
+        status: normalizedStatus === "COMPLETED" ? "PENDING" : normalizedStatus,
+        failureReason: null,
+        createdAt: new Date().toISOString(),
+      };
+
+      await runSmsAtomic(async () => {
+        const ledger = await loadSmsLedger();
+        ledger.pendingOrders[externalId] = orderRecord;
+        await saveSmsLedger(ledger);
+      });
+
+      const txRecord = {
+        id: `tx_${Date.now()}`,
+        reference: externalId,
+        externalId,
+        uuid,
+        dalipayReference,
+        amount: authoritativeAmount,
+        currency: "TZS",
+        phone: accountNumber,
+        provider,
+        channel,
+        status: normalizedStatus,
+        rawStatus,
+        failureReason: null,
+        purpose: "SMS_PACKAGE",
+        packageId: pkg.id,
+        packageName: pkg.name,
+        smsCredits: authoritativeCredits,
+        plan: `SMS_${authoritativeCredits}`,
+        tenantId,
+        businessName,
+        userId: authUser.userId,
+        username: authUser.username,
+        customerName: ownerName,
+        subscriptionApplied: false,
+        createdAt: new Date().toISOString(),
+        externalTransactionId: dalipayReference || uuid,
+      };
+      await saveDaliPayTransaction(txRecord);
+
+      let newBalance: number | undefined;
+      if (normalizedStatus === "COMPLETED") {
+        txRecord.subscriptionApplied = true;
+        await saveDaliPayTransaction(txRecord);
+        const done = await completeSmsPackageOrder(externalId, txRecord);
+        newBalance = done.newBalance;
+      }
+
+      res.json({
+        success: true,
+        reference: externalId,
+        provider,
+        accountNumber,
+        amount: authoritativeAmount,
+        credits: authoritativeCredits,
+        packageName: pkg.name,
+        status: normalizedStatus,
+        newBalance,
+        message: `Ombi la malipo ya ${pkg.name} (TZS ${authoritativeAmount.toLocaleString()}) limetumwa kwa ${accountNumber}. Weka PIN kwenye simu yako kuthibitisha.`,
+      });
+    } catch (e: any) {
+      console.error("[SMS Purchase Initiate] Error:", e);
+      res.status(502).json({ error: e.message || "Imeshindwa kuanzisha malipo ya kifurushi cha SMS." });
+    }
+  });
+
+  app.get("/api/sms/purchase/status/:reference", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    try {
+      const reference = String(req.params.reference || "").trim();
+      const ledger = await loadSmsLedger();
+      const order = ledger.pendingOrders[reference];
+      if (!order) {
+        return res.status(404).json({ error: "Oda ya SMS haijapatikana." });
+      }
+      if (!isVendorSession(authUser) && order.tenantId !== authUser.tenantId) {
+        return res.status(403).json({ error: "Huna ruhusa ya kuona oda hii." });
+      }
+
+      if (order.status === "PENDING") {
+        const globalSettings = await getGlobalServerSettings();
+        const creds = resolveDaliPayRuntimeCredentials(globalSettings?.daliPayConfig);
+        if (creds.isConfigured) {
+          try {
+            const statusUrl = order.uuid
+              ? `${creds.baseUrl}/api/v1/collections/${encodeURIComponent(order.uuid)}/status`
+              : `${creds.baseUrl}/api/v1/collections/${encodeURIComponent(order.externalId || order.reference)}/status`;
+            const safeUrl = assertSafeExternalUrl(statusUrl);
+            const statusRes = await fetchWithTimeout(
+              safeUrl.toString(),
+              { method: "GET", headers: buildDaliPayHeaders(creds) },
+              10000
+            );
+            if (statusRes.ok) {
+              const payload: any = await statusRes.json().catch(() => ({}));
+              const dataNode = Array.isArray(payload?.data) ? payload.data[0] : (payload?.data || payload);
+              if (dataNode) {
+                const nextStatus = normalizeDaliPayStatus(dataNode.status || payload?.status);
+                if (dataNode.failure_reason) order.failureReason = dataNode.failure_reason;
+                if (dataNode.reference) order.dalipayReference = dataNode.reference;
+                if (nextStatus === "COMPLETED") {
+                  await completeSmsPackageOrder(reference, { dalipayReference: dataNode.reference });
+                } else if (nextStatus === "FAILED" || nextStatus === "CANCELLED") {
+                  await runSmsAtomic(async () => {
+                    const latest = await loadSmsLedger();
+                    if (latest.pendingOrders[reference] && latest.pendingOrders[reference].status === "PENDING") {
+                      latest.pendingOrders[reference].status = nextStatus;
+                      latest.pendingOrders[reference].failureReason = dataNode.failure_reason || null;
+                      await saveSmsLedger(latest);
+                    }
+                  });
+                }
+                const txs = await getDaliPayTransactions();
+                const txMatch = txs.find((t: any) => t.reference === reference || t.externalId === reference);
+                if (txMatch) {
+                  txMatch.status = nextStatus;
+                  if (dataNode.failure_reason) txMatch.failureReason = dataNode.failure_reason;
+                  if (dataNode.reference) txMatch.dalipayReference = dataNode.reference;
+                  if (nextStatus === "COMPLETED") {
+                    txMatch.subscriptionApplied = true;
+                    txMatch.completedAt = new Date().toISOString();
+                  }
+                  await saveDaliPayTransaction(txMatch);
+                }
+              }
+            }
+          } catch (pollErr: any) {
+            console.warn("[SMS Order Poll] Warning:", pollErr?.message || pollErr);
+          }
+        }
+      }
+
+      const freshLedger = await loadSmsLedger();
+      const freshOrder = freshLedger.pendingOrders[reference] || order;
+      const walletBalance = Math.max(0, Math.floor(Number(freshLedger.tenantBalances[order.tenantId]) || 0));
+      res.json({
+        status: freshOrder.status,
+        order: freshOrder,
+        walletBalance,
+      });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.post("/api/sms/send", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    const tenantId = resolveAuthorizedTenantId(req, res, req.body?.tenantId, { allowUnauthDefault: false });
+    if (!tenantId) return;
+    try {
+      const message = String(req.body?.message || "").trim();
+      const rawRecipients: string[] = Array.isArray(req.body?.recipients)
+        ? req.body.recipients.map((r: any) => String(r || "").trim())
+        : [];
+      const businessName = String(req.body?.businessName || "").trim().slice(0, 100);
+
+      if (!message) {
+        return res.status(400).json({ error: "Ujumbe wa SMS hauwezi kuwa mtupu." });
+      }
+      if (message.length > 960) {
+        return res.status(400).json({ error: "Ujumbe ni mrefu mno (upeo herufi 960)." });
+      }
+      const normalizedRecipients = Array.from(
+        new Set(rawRecipients.map(normalizeSmsPhone).filter((p): p is string => Boolean(p)))
+      ).slice(0, 200);
+
+      if (normalizedRecipients.length === 0) {
+        return res.status(400).json({ error: "Hakuna namba sahihi ya simu iliyopatikana." });
+      }
+
+      const cfg = await loadSmsConfig();
+      const creds = resolveSmsRuntimeCredentials(cfg);
+      if (!creds.enabled || !creds.isConfigured) {
+        return res.status(503).json({
+          error: "Huduma ya SMS kwenye mfumo mkuu bado haijaunganishwa na Vendor. Tafadhali wasiliana na msimamizi.",
+        });
+      }
+
+      const segments = calculateSmsSegments(message);
+      const totalCreditsNeeded = normalizedRecipients.length * segments;
+
+      // Atomically reserve/deduct credits BEFORE external calls to eliminate double-spend races
+      const reservation = await runSmsAtomic(async () => {
+        const ledger = await loadSmsLedger();
+        const currentBal = Math.max(0, Math.floor(Number(ledger.tenantBalances[tenantId]) || 0));
+        if (currentBal < totalCreditsNeeded) {
+          return { ok: false as const, currentBal };
+        }
+        const nextBal = currentBal - totalCreditsNeeded;
+        ledger.tenantBalances[tenantId] = nextBal;
+        const prevStats = ledger.tenantStats[tenantId] || { totalPurchasedCredits: 0, totalSentCredits: 0 };
+        ledger.tenantStats[tenantId] = {
+          totalPurchasedCredits: prevStats.totalPurchasedCredits || 0,
+          totalSentCredits: (prevStats.totalSentCredits || 0) + totalCreditsNeeded,
+          lastActivityAt: new Date().toISOString(),
+        };
+        pushSmsTransaction(ledger, {
+          type: "SMS_SENT",
+          tenantId,
+          businessName: businessName || tenantId,
+          ownerName: authUser.username,
+          creditsDelta: -totalCreditsNeeded,
+          balanceAfter: nextBal,
+          recipientCount: normalizedRecipients.length,
+          segmentsPerMessage: segments,
+          messagePreview: message.slice(0, 80),
+          note: `Ujumbe kwa wapokeaji ${normalizedRecipients.length} (${segments} sehemu kila mmoja)`,
+          createdBy: authUser.username,
+        });
+        await saveSmsLedger(ledger);
+        return { ok: true as const, balanceAfterReserve: nextBal };
+      });
+
+      if (!reservation.ok) {
+        return res.status(402).json({
+          error: `Salio lako la SMS halitoshi. Unahitaji SMS ${totalCreditsNeeded} lakini umebakiwa na SMS ${reservation.currentBal}. Tafadhali nunua kifurushi cha SMS kwenye Settings.`,
+          balance: reservation.currentBal,
+          required: totalCreditsNeeded,
+        });
+      }
+
+      const results: Array<{ phone: string; ok: boolean; error?: string }> = [];
+      let sentCount = 0;
+      let failedCount = 0;
+
+      for (const phone of normalizedRecipients) {
+        const r = await dispatchSmsViaAggregator(creds, phone, message);
+        results.push({ phone, ok: r.ok, error: r.error });
+        if (r.ok) sentCount += 1;
+        else failedCount += 1;
+      }
+
+      const creditsActuallyUsed = sentCount * segments;
+      const refundCredits = failedCount * segments;
+
+      const finalBalance = await runSmsAtomic(async () => {
+        const [latestCfg, ledger] = await Promise.all([loadSmsConfig(), loadSmsLedger()]);
+        let bal = Math.max(0, Math.floor(Number(ledger.tenantBalances[tenantId]) || 0));
+
+        if (refundCredits > 0) {
+          bal += refundCredits;
+          ledger.tenantBalances[tenantId] = bal;
+          const prevStats = ledger.tenantStats[tenantId] || { totalPurchasedCredits: 0, totalSentCredits: 0 };
+          ledger.tenantStats[tenantId] = {
+            totalPurchasedCredits: prevStats.totalPurchasedCredits || 0,
+            totalSentCredits: Math.max(0, (prevStats.totalSentCredits || 0) - refundCredits),
+            lastActivityAt: new Date().toISOString(),
+          };
+          pushSmsTransaction(ledger, {
+            type: "SMS_REFUND",
+            tenantId,
+            businessName: businessName || tenantId,
+            ownerName: authUser.username,
+            creditsDelta: refundCredits,
+            balanceAfter: bal,
+            recipientCount: failedCount,
+            segmentsPerMessage: segments,
+            note: `SMS ${refundCredits} zimerudishwa kwa namba ${failedCount} zilizoshindwa kutuma`,
+            createdBy: "SYSTEM_REFUND",
+          });
+        }
+        if (creditsActuallyUsed > 0) {
+          latestCfg.totalSentViaPool += creditsActuallyUsed;
+          await saveSmsConfig(latestCfg);
+        }
+        await saveSmsLedger(ledger);
+        return bal;
+      });
+
+      if (sentCount === 0) {
+        return res.status(502).json({
+          success: false,
+          sentCount: 0,
+          failedCount,
+          creditsUsed: 0,
+          refundedCredits: refundCredits,
+          newBalance: finalBalance,
+          segments,
+          results,
+          error: results[0]?.error || "Imeshindwa kutuma SMS. Salio lako limerudishwa.",
+        });
+      }
+
+      res.json({
+        success: true,
+        sentCount,
+        failedCount,
+        creditsUsed: creditsActuallyUsed,
+        refundedCredits: refundCredits,
+        newBalance: finalBalance,
+        segments,
+        results,
+      });
+    } catch (e: any) {
+      console.error("[SMS Send Proxy] Error:", e);
+      res.status(500).json({ error: e.message || "Hitilafu wakati wa kutuma SMS." });
     }
   });
 
@@ -5281,6 +7388,117 @@ async function startServer() {
     }
   });
 
+  const PLACEHOLDER_REGISTRATION_EMAILS = new Set([
+    "contact@nexuspos.com",
+    "hq@nexuspos.co.tz",
+    "admin@nexuspos.com",
+    "vendor@nexuspos.com",
+    "info@nexuspos.co.tz",
+  ]);
+  const PLACEHOLDER_REGISTRATION_PHONES = new Set([
+    "1234567890",
+    "0000000000",
+    "0754000000",
+  ]);
+
+  function normalizePhoneForUniqueness(raw: unknown): string {
+    const digits = String(raw || "").replace(/\D+/g, "");
+    if (!digits || digits.length < 7) return "";
+    // Normalize Tanzania country code variations (e.g., +255754..., 255754..., 754...) to 0754...
+    if (digits.startsWith("255") && digits.length >= 12) return "0" + digits.slice(3);
+    if (digits.length === 9 && /^[67]\d{8}$/.test(digits)) return "0" + digits;
+    return digits;
+  }
+
+  function normalizeEmailForUniqueness(raw: unknown): string {
+    const clean = String(raw || "").trim().toLowerCase();
+    if (!clean || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) return "";
+    if (PLACEHOLDER_REGISTRATION_EMAILS.has(clean)) return "";
+    return clean;
+  }
+
+  async function findRegistrationConflict(
+    allParts: Array<{ tenantId: string; businessType: string; filePath: string }>,
+    candidate: { username?: string; email?: string; phone?: string }
+  ): Promise<{ code: string; error: string } | null> {
+    const cleanUsername = String(candidate.username || "").toLowerCase().trim();
+    const cleanEmail = normalizeEmailForUniqueness(candidate.email);
+    const cleanPhone = normalizePhoneForUniqueness(candidate.phone);
+    const checkPhone = Boolean(cleanPhone && !PLACEHOLDER_REGISTRATION_PHONES.has(cleanPhone));
+
+    for (const ep of allParts) {
+      try {
+        const content = await fs.promises.readFile(ep.filePath, "utf-8");
+        const parsed = JSON.parse(content || "{}");
+        const uList: any[] = Array.isArray(parsed.users) ? parsed.users : [];
+        const isDefaultPart = ep.tenantId === DEFAULT_TENANT_ID;
+
+        for (const u of uList) {
+          if (!u || typeof u !== "object") continue;
+          const uName = String(u.username || "").toLowerCase().trim();
+          const uRole = String(u.role || "").toUpperCase();
+
+          if (cleanUsername && uName === cleanUsername) {
+            return {
+              code: "USERNAME_ALREADY_EXISTS",
+              error: `Jina la mtumiaji "${cleanUsername}" tayari lipo. Tafadhali chagua jina lingine.`,
+            };
+          }
+
+          if (uRole === "VENDOR" || uName === "vendor") continue;
+
+          if (cleanEmail) {
+            const uEmail = normalizeEmailForUniqueness(u.email);
+            const uSubEmail = normalizeEmailForUniqueness(u.userSubscription?.customerEmail);
+            if (uEmail === cleanEmail || uSubEmail === cleanEmail) {
+              return {
+                code: "EMAIL_ALREADY_REGISTERED",
+                error: "Barua pepe (email) hii tayari imetumika kufungua akaunti nyingine. Tafadhali tumia email nyingine au ingia kwenye akaunti yako.",
+              };
+            }
+          }
+
+          if (checkPhone) {
+            const uPhone = normalizePhoneForUniqueness(u.phone);
+            const uSubPhone = normalizePhoneForUniqueness(u.userSubscription?.customerPhone);
+            if (uPhone === cleanPhone || uSubPhone === cleanPhone) {
+              return {
+                code: "PHONE_ALREADY_REGISTERED",
+                error: "Namba hii ya simu tayari imetumika kufungua akaunti nyingine. Tafadhali tumia namba nyingine au ingia kwenye akaunti yako.",
+              };
+            }
+          }
+        }
+
+        if (!isDefaultPart && parsed.settings && typeof parsed.settings === "object") {
+          if (cleanEmail) {
+            const sEmail = normalizeEmailForUniqueness(parsed.settings.storeEmail);
+            const sSubEmail = normalizeEmailForUniqueness(parsed.settings.subscription?.customerEmail);
+            if (sEmail === cleanEmail || sSubEmail === cleanEmail) {
+              return {
+                code: "EMAIL_ALREADY_REGISTERED",
+                error: "Barua pepe (email) hii tayari imetumika kufungua akaunti nyingine. Tafadhali tumia email nyingine au ingia kwenye akaunti yako.",
+              };
+            }
+          }
+
+          if (checkPhone) {
+            const sPhone = normalizePhoneForUniqueness(parsed.settings.storePhone);
+            const sSubPhone = normalizePhoneForUniqueness(parsed.settings.subscription?.customerPhone);
+            if (sPhone === cleanPhone || sSubPhone === cleanPhone) {
+              return {
+                code: "PHONE_ALREADY_REGISTERED",
+                error: "Namba hii ya simu tayari imetumika kufungua akaunti nyingine. Tafadhali tumia namba nyingine au ingia kwenye akaunti yako.",
+              };
+            }
+          }
+        }
+      } catch {}
+    }
+
+    return null;
+  }
+
   // Customer / Business Self-Registration Endpoint (creates isolated tenant + requires verified Email OTP token)
   app.post("/api/auth/register-business", async (req, res) => {
     res.setHeader("Content-Type", "application/json");
@@ -5288,8 +7506,9 @@ async function startServer() {
       pruneExpiredRegistrationOtps();
       const { businessName, businessType, ownerName, phone, email, address, username, password, plan, emailVerificationToken } = req.body;
 
-      if (!businessName || !username || !password || !phone || !email) {
-        return res.status(400).json({ error: "Tafadhali jaza taarifa zote muhimu: Jina la duka, simu, barua pepe, jina la mtumiaji na nenosiri." });
+      const cleanAddress = String(address || "").trim().slice(0, 240);
+      if (!businessName || !username || !password || !phone || !email || !cleanAddress) {
+        return res.status(400).json({ error: "Tafadhali jaza taarifa zote muhimu: Jina la duka, eneo/mtaa (location), simu, barua pepe, jina la mtumiaji na nenosiri." });
       }
 
       const cleanEmail = String(email || "").trim().toLowerCase();
@@ -5324,17 +7543,15 @@ async function startServer() {
         return res.status(400).json({ error: 'Jina la mtumiaji "vendor" limehifadhiwa kwa ajili ya mtoa mfumo.' });
       }
 
-      // Check username uniqueness across all registered tenants so login lookup remains unambiguous
+      // Check username, email, and phone uniqueness across all registered tenants
       const allParts = await listAllTenantPartitions();
-      for (const ep of allParts) {
-        try {
-          const content = await fs.promises.readFile(ep.filePath, "utf-8");
-          const parsed = JSON.parse(content || "{}");
-          const uList: any[] = Array.isArray(parsed.users) ? parsed.users : [];
-          if (uList.some((u: any) => String(u?.username || "").toLowerCase().trim() === cleanUsername)) {
-            return res.status(400).json({ error: `Jina la mtumiaji "${cleanUsername}" tayari lipo. Tafadhali chagua jina lingine.` });
-          }
-        } catch {}
+      const conflict = await findRegistrationConflict(allParts, {
+        username: cleanUsername,
+        email: cleanEmail,
+        phone: String(phone || ""),
+      });
+      if (conflict) {
+        return res.status(400).json({ error: conflict.error, code: conflict.code });
       }
 
       // Allocate a dedicated isolated tenantId for this business owner
@@ -5399,7 +7616,7 @@ async function startServer() {
         phone: phone,
         email: cleanEmail,
         emailVerified: requireRegistrationOtp,
-        address: address || "",
+        address: cleanAddress,
         password: hashedPassword,
         active: true,
         requiresPasswordChange: false,
@@ -5417,14 +7634,26 @@ async function startServer() {
 
       storeData.users.push(newAdminUser);
 
+      const initialTenantBranches = createDefaultTenantBranches({
+        tenantId: newTenantId,
+        storeName: businessName,
+        phone,
+        email: cleanEmail,
+        address: cleanAddress,
+        managerName: ownerName || cleanUsername,
+        createdAt: nowIso,
+      });
+
       const newSettings = {
         ...(storeData.settings || {}),
         tenantId: newTenantId,
         storeName: businessName,
-        storePhone: phone,
-        storeEmail: email || "contact@nexuspos.com",
-        storeAddress: address || "Tanzania",
+        storePhone: String(phone || "").trim(),
+        storeEmail: cleanEmail,
+        storeAddress: cleanAddress,
         businessType: safeBType,
+        branches: initialTenantBranches,
+        activeBranchId: "branch_main",
         defaultTrialDays: vendorTrialDays,
         subscriptionPricing: platformSettings?.subscriptionPricing || {
           monthlyFeeTZS: 30000,
@@ -6191,6 +8420,1143 @@ async function startServer() {
     }
   });
 
+  // =========================================================================
+  // VENDOR FULL-SYSTEM DATABASE BACKUP, AUTO-SCHEDULER, DOWNLOAD & RESTORE
+  // =========================================================================
+  const SYSTEM_BACKUPS_DIR = path.join(process.cwd(), "backups", "system");
+  const SYSTEM_BACKUP_CONFIG_FILE = path.join(process.cwd(), "backups", "system_backup_config.json");
+  fs.promises.mkdir(SYSTEM_BACKUPS_DIR, { recursive: true }).catch(() => {});
+
+  interface SystemBackupConfig {
+    enabled: boolean;
+    email: string;
+    sendEmailOnBackup: boolean;
+    intervalHours: number;
+    retentionCount: number;
+    includeSqlCopy: boolean;
+    lastRunAt: string | null;
+    lastRunStatus: "SUCCESS" | "ERROR" | null;
+    lastRunMessage: string | null;
+    lastRunFile: string | null;
+    lastEmailStatus: "SENT" | "SKIPPED" | "FAILED" | null;
+    lastEmailMessage: string | null;
+    nextRunAt: string | null;
+    googleDriveEnabled: boolean;
+    googleDriveEmail: string;
+    googleDriveFolderName: string;
+    googleDriveIntervalHours: number;
+    googleDriveIncludeSql: boolean;
+    googleDriveSyncImages: boolean;
+    googleDriveLastSyncAt: string | null;
+    googleDriveLastSyncStatus: "SUCCESS" | "ERROR" | null;
+    googleDriveLastSyncFile: string | null;
+    googleDriveLastSyncMessage: string | null;
+  }
+
+  const DEFAULT_SYSTEM_BACKUP_CONFIG: SystemBackupConfig = {
+    enabled: false,
+    email: "",
+    sendEmailOnBackup: true,
+    intervalHours: 24,
+    retentionCount: 10,
+    includeSqlCopy: true,
+    lastRunAt: null,
+    lastRunStatus: null,
+    lastRunMessage: null,
+    lastRunFile: null,
+    lastEmailStatus: null,
+    lastEmailMessage: null,
+    nextRunAt: null,
+    googleDriveEnabled: false,
+    googleDriveEmail: "",
+    googleDriveFolderName: "NexusPOS Backups",
+    googleDriveIntervalHours: 24,
+    googleDriveIncludeSql: false,
+    googleDriveSyncImages: true,
+    googleDriveLastSyncAt: null,
+    googleDriveLastSyncStatus: null,
+    googleDriveLastSyncFile: null,
+    googleDriveLastSyncMessage: null,
+  };
+
+  const SAFE_UPLOAD_IMAGE_NAME_RE = /^[a-zA-Z0-9._-]{3,160}\.(jpg|jpeg|png|webp|gif)$/i;
+  const MAX_BACKUP_IMAGE_BYTES = 5 * 1024 * 1024;
+
+  function resolveSafeUploadImagePath(fileName: string): string | null {
+    if (!fileName || typeof fileName !== "string") return null;
+    const trimmed = fileName.trim();
+    if (!SAFE_UPLOAD_IMAGE_NAME_RE.test(trimmed)) return null;
+    if (trimmed.includes("..") || trimmed.includes("/") || trimmed.includes("\\")) return null;
+    const baseDir = path.resolve(UPLOADS_DIR);
+    const resolved = path.resolve(baseDir, trimmed);
+    if (!resolved.startsWith(baseDir + path.sep)) return null;
+    return resolved;
+  }
+
+  function guessImageMimeType(fileName: string): string {
+    const lower = fileName.toLowerCase();
+    if (lower.endsWith(".png")) return "image/png";
+    if (lower.endsWith(".webp")) return "image/webp";
+    if (lower.endsWith(".gif")) return "image/gif";
+    return "image/jpeg";
+  }
+
+  async function collectUploadedImagesForBackup(includeBase64 = true): Promise<{
+    images: Array<{ fileName: string; mimeType: string; sizeBytes: number; base64Data: string }>;
+    totalBytes: number;
+  }> {
+    const images: Array<{ fileName: string; mimeType: string; sizeBytes: number; base64Data: string }> = [];
+    let totalBytes = 0;
+    try {
+      if (!fs.existsSync(UPLOADS_DIR)) return { images, totalBytes };
+      const entries = await fs.promises.readdir(UPLOADS_DIR, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        const safePath = resolveSafeUploadImagePath(entry.name);
+        if (!safePath) continue;
+        try {
+          const st = await fs.promises.stat(safePath);
+          if (st.size <= 0 || st.size > MAX_BACKUP_IMAGE_BYTES) continue;
+          totalBytes += st.size;
+          const base64Data = includeBase64 ? (await fs.promises.readFile(safePath)).toString("base64") : "";
+          images.push({
+            fileName: entry.name,
+            mimeType: guessImageMimeType(entry.name),
+            sizeBytes: st.size,
+            base64Data,
+          });
+        } catch {}
+      }
+    } catch {}
+    return { images, totalBytes };
+  }
+
+  const SAFE_BACKUP_FILENAME_RE = /^[a-zA-Z0-9._-]{6,140}\.(json|sql)$/;
+  const ALLOWED_BACKUP_INTERVAL_HOURS = [1, 3, 6, 12, 24, 72, 168];
+
+  function computeNextBackupRunAt(cfg: SystemBackupConfig): string | null {
+    if (!cfg.enabled) return null;
+    const intervalMs = Math.max(1, Number(cfg.intervalHours) || 24) * 60 * 60 * 1000;
+    const baseMs = cfg.lastRunAt && !isNaN(Date.parse(cfg.lastRunAt)) ? Date.parse(cfg.lastRunAt) : Date.now();
+    return new Date(baseMs + intervalMs).toISOString();
+  }
+
+  async function readSystemBackupConfig(): Promise<SystemBackupConfig> {
+    try {
+      if (fs.existsSync(SYSTEM_BACKUP_CONFIG_FILE)) {
+        const raw = await fs.promises.readFile(SYSTEM_BACKUP_CONFIG_FILE, "utf-8");
+        if (raw.trim()) {
+          const parsed = JSON.parse(raw);
+          const merged: SystemBackupConfig = {
+            ...DEFAULT_SYSTEM_BACKUP_CONFIG,
+            ...(parsed && typeof parsed === "object" ? parsed : {}),
+          };
+          merged.nextRunAt = computeNextBackupRunAt(merged);
+          return merged;
+        }
+      }
+    } catch (e: any) {
+      console.warn("[SystemBackup] Could not read config:", e?.message);
+    }
+    return { ...DEFAULT_SYSTEM_BACKUP_CONFIG };
+  }
+
+  async function writeSystemBackupConfig(cfg: SystemBackupConfig): Promise<SystemBackupConfig> {
+    await fs.promises.mkdir(path.dirname(SYSTEM_BACKUP_CONFIG_FILE), { recursive: true });
+    const nextCfg: SystemBackupConfig = {
+      ...cfg,
+      nextRunAt: computeNextBackupRunAt(cfg),
+    };
+    await writeJsonAtomic(SYSTEM_BACKUP_CONFIG_FILE, nextCfg);
+    return nextCfg;
+  }
+
+  function resolveSafeBackupFilePath(filename: string): string | null {
+    if (!filename || typeof filename !== "string") return null;
+    const trimmed = filename.trim();
+    if (!SAFE_BACKUP_FILENAME_RE.test(trimmed)) return null;
+    if (trimmed.includes("..") || trimmed.includes("/") || trimmed.includes("\\")) return null;
+    const resolved = path.resolve(SYSTEM_BACKUPS_DIR, trimmed);
+    const baseDir = path.resolve(SYSTEM_BACKUPS_DIR);
+    if (!resolved.startsWith(baseDir + path.sep)) return null;
+    return resolved;
+  }
+
+  function stripDangerousKeysDeep(input: any, depth = 0): any {
+    if (depth > 25 || input === null || typeof input !== "object") return input;
+    if (Array.isArray(input)) {
+      return input.map((item) => stripDangerousKeysDeep(item, depth + 1));
+    }
+    const clean: Record<string, any> = {};
+    for (const [k, v] of Object.entries(input)) {
+      if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+      clean[k] = stripDangerousKeysDeep(v, depth + 1);
+    }
+    return clean;
+  }
+
+  async function buildFullSystemBackupPayload(trigger: "MANUAL" | "AUTO" | "PRE_RESTORE" | "DOWNLOAD") {
+    const partitionKeyMap = new Map<string, { tenantId: string; businessType: string }>();
+
+    const diskPartitions = await listAllTenantPartitions();
+    for (const p of diskPartitions) {
+      const k = `${p.tenantId}::${p.businessType}`;
+      partitionKeyMap.set(k, { tenantId: p.tenantId, businessType: p.businessType });
+    }
+
+    if (isMySQLConnected()) {
+      const mysqlPartitions = await listAllMySQLStorePartitions();
+      for (const p of mysqlPartitions) {
+        const safeTenant = validateTenantId(p.tenantId, DEFAULT_TENANT_ID);
+        const safeBType = validateBusinessType(p.businessType, "RETAIL");
+        const k = `${safeTenant}::${safeBType}`;
+        if (!partitionKeyMap.has(k)) {
+          partitionKeyMap.set(k, { tenantId: safeTenant, businessType: safeBType });
+        }
+      }
+    }
+
+    const partitions: Array<{ tenantId: string; businessType: string; store: any }> = [];
+    const tenantIds = new Set<string>();
+    let totalProducts = 0;
+    let totalSales = 0;
+    let totalCustomers = 0;
+    let totalExpenses = 0;
+    let totalUsers = 0;
+    let embeddedProductImagesCount = 0;
+
+    for (const entry of partitionKeyMap.values()) {
+      let storeData: any = null;
+      if (isMySQLConnected()) {
+        try {
+          storeData = await getStoreFromMySQL(entry.businessType, entry.tenantId);
+        } catch {}
+      }
+      if (!storeData) {
+        const pFile = getPartitionFilePath(entry.businessType, entry.tenantId);
+        if (fs.existsSync(pFile)) {
+          try {
+            const raw = await fs.promises.readFile(pFile, "utf-8");
+            if (raw.trim()) storeData = JSON.parse(raw);
+          } catch {}
+        }
+      }
+      if (!storeData || typeof storeData !== "object") continue;
+
+      tenantIds.add(entry.tenantId);
+      const productsList = Array.isArray(storeData.products) ? storeData.products : [];
+      totalProducts += productsList.length;
+      for (const p of productsList) {
+        const img = p?.imageUrl || p?.image;
+        if (typeof img === "string" && img.startsWith("data:image/")) {
+          embeddedProductImagesCount++;
+        }
+      }
+      totalSales += Array.isArray(storeData.sales) ? storeData.sales.length : 0;
+      totalCustomers += Array.isArray(storeData.customers) ? storeData.customers.length : 0;
+      totalExpenses += Array.isArray(storeData.expenses) ? storeData.expenses.length : 0;
+      totalUsers += Array.isArray(storeData.users) ? storeData.users.length : 0;
+
+      partitions.push({
+        tenantId: entry.tenantId,
+        businessType: entry.businessType,
+        store: storeData,
+      });
+    }
+
+    const { images: uploadedImages, totalBytes: uploadedImagesBytes } = await collectUploadedImagesForBackup(true);
+
+    let platformSettings: any = null;
+    try {
+      platformSettings = await getGlobalServerSettings();
+    } catch {}
+
+    let transactions: any[] = [];
+    try {
+      if (fs.existsSync(TRANSACTIONS_FILE)) {
+        const rawTx = await fs.promises.readFile(TRANSACTIONS_FILE, "utf-8");
+        const parsedTx = rawTx.trim() ? JSON.parse(rawTx) : [];
+        if (Array.isArray(parsedTx)) transactions = parsedTx;
+      }
+    } catch {}
+
+    let visitorLogs: any[] = [];
+    try {
+      if (fs.existsSync(VISITOR_LOGS_FILE)) {
+        const rawVis = await fs.promises.readFile(VISITOR_LOGS_FILE, "utf-8");
+        const parsedVis = rawVis.trim() ? JSON.parse(rawVis) : [];
+        if (Array.isArray(parsedVis)) visitorLogs = parsedVis;
+      }
+    } catch {}
+
+    return {
+      format: "NEXUS_POS_FULL_SYSTEM_BACKUP" as const,
+      version: 1,
+      generatedAt: new Date().toISOString(),
+      trigger,
+      summary: {
+        tenantsCount: tenantIds.size,
+        partitionsCount: partitions.length,
+        totalProducts,
+        totalSales,
+        totalCustomers,
+        totalExpenses,
+        totalUsers,
+        transactionsCount: transactions.length,
+        visitorLogsCount: visitorLogs.length,
+        uploadedImagesCount: uploadedImages.length,
+        uploadedImagesBytes,
+        embeddedProductImagesCount,
+        totalProductImages: uploadedImages.length + embeddedProductImagesCount,
+      },
+      platformSettings,
+      transactions,
+      visitorLogs,
+      uploadedImages,
+      partitions,
+    };
+  }
+
+  async function detectBackupEmailChannel(): Promise<{ configured: boolean; provider: string | null }> {
+    const envSmtpHost = String(process.env.SMTP_HOST || "").trim();
+    const envSmtpUser = String(process.env.SMTP_USER || "").trim();
+    const envSmtpPass = String(process.env.SMTP_PASS || "").trim();
+    if (envSmtpHost && envSmtpUser && envSmtpPass) {
+      return { configured: true, provider: "ENV_SMTP" };
+    }
+    const resendApiKey = String(process.env.RESEND_API_KEY || "").trim();
+    if (resendApiKey) {
+      return { configured: true, provider: "RESEND" };
+    }
+    const globalSettings = await getGlobalServerSettings();
+    const cfg = globalSettings?.emailConfig;
+    if (cfg && cfg.enabled && cfg.provider !== "EmailJS") {
+      const host = String(cfg.host || (cfg.provider === "Gmail" ? "smtp.gmail.com" : "")).trim();
+      const user = String(cfg.user || "").trim();
+      const pass = String(cfg.password || "").trim();
+      if (host && user && pass) {
+        return { configured: true, provider: "SETTINGS_SMTP" };
+      }
+    }
+    return { configured: false, provider: null };
+  }
+
+  async function sendBackupEmailIfConfigured(params: {
+    toEmail: string;
+    filename: string;
+    filePath: string;
+    fileSizeBytes: number;
+    trigger: string;
+    summary: {
+      tenantsCount: number;
+      partitionsCount: number;
+      totalProducts: number;
+      totalSales: number;
+      totalCustomers: number;
+    };
+  }): Promise<{ status: "SENT" | "SKIPPED" | "FAILED"; message: string }> {
+    const to = String(params.toEmail || "").trim();
+    if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+      return { status: "SKIPPED", message: "Hakuna email halali ya mpokeaji iliyowekwa." };
+    }
+
+    const sizeMb = (params.fileSizeBytes / (1024 * 1024)).toFixed(2);
+    const MAX_ATTACHMENT_BYTES = 14 * 1024 * 1024;
+    const canAttach = params.fileSizeBytes > 0 && params.fileSizeBytes <= MAX_ATTACHMENT_BYTES;
+    const subject = `[Nexus POS] Full System Backup (${params.trigger}) - ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC`;
+    const textBody = [
+      `Habari Vendor,`,
+      ``,
+      `Nakala kamili ya database ya mfumo mzima wa Nexus POS imehifadhiwa kikamilifu kwenye seva.`,
+      ``,
+      `Faili: ${params.filename}`,
+      `Ukubwa: ${sizeMb} MB`,
+      `Aina: ${params.trigger}`,
+      `Biashara (Tenants): ${params.summary.tenantsCount} (${params.summary.partitionsCount} partitions)`,
+      `Jumla ya Bidhaa: ${params.summary.totalProducts}`,
+      `Jumla ya Mauzo: ${params.summary.totalSales}`,
+      `Jumla ya Wateja: ${params.summary.totalCustomers}`,
+      ``,
+      canAttach
+        ? `Faili la nakala (.json) limeambatanishwa kwenye barua pepe hii.`
+        : `Faili ni kubwa zaidi ya 14 MB kwa attachment ya email — pakua nakala moja kwa moja kutoka Vendor Portal > Backup ya Database.`,
+    ].join("\n");
+
+    const envSmtpHost = String(process.env.SMTP_HOST || "").trim();
+    const envSmtpUser = String(process.env.SMTP_USER || "").trim();
+    const envSmtpPass = String(process.env.SMTP_PASS || "").trim();
+    const envSmtpPort = Number(process.env.SMTP_PORT || 587) || 587;
+    const envSmtpSecure = String(process.env.SMTP_SECURE || "").toLowerCase() === "true" || envSmtpPort === 465;
+    const envSmtpFrom = String(process.env.SMTP_FROM || envSmtpUser || "no-reply@nexuspos.co.tz").trim();
+
+    if (envSmtpHost && envSmtpUser && envSmtpPass) {
+      try {
+        const transporter = nodemailer.createTransport({
+          host: envSmtpHost,
+          port: envSmtpPort,
+          secure: envSmtpSecure,
+          auth: { user: envSmtpUser, pass: envSmtpPass },
+          connectionTimeout: 10000,
+          greetingTimeout: 10000,
+          socketTimeout: 20000,
+        });
+        await transporter.sendMail({
+          from: envSmtpFrom.includes("<") ? envSmtpFrom : `"Nexus POS Backup" <${envSmtpFrom}>`,
+          to,
+          subject,
+          text: textBody,
+          ...(canAttach ? { attachments: [{ filename: params.filename, path: params.filePath }] } : {}),
+        });
+        return {
+          status: "SENT",
+          message: canAttach
+            ? `Nakala imetumwa kwa ${to} (SMTP + attachment).`
+            : `Taarifa ya backup imetumwa kwa ${to} (faili > 14MB, pakua kwenye Vendor Portal).`,
+        };
+      } catch (err: any) {
+        return { status: "FAILED", message: `SMTP ilishindwa kutuma email: ${err?.message || "Connection error"}` };
+      }
+    }
+
+    const globalSettings = await getGlobalServerSettings();
+    const cfg = globalSettings?.emailConfig;
+    if (cfg && cfg.enabled && cfg.provider !== "EmailJS") {
+      const host = String(cfg.host || (cfg.provider === "Gmail" ? "smtp.gmail.com" : "")).trim();
+      const user = String(cfg.user || "").trim();
+      const pass = String(cfg.password || "").trim();
+      const port = Number(cfg.port || 587) || 587;
+      if (host && user && pass) {
+        try {
+          const transporter = nodemailer.createTransport({
+            host,
+            port,
+            secure: port === 465,
+            auth: { user, pass },
+            connectionTimeout: 10000,
+            greetingTimeout: 10000,
+            socketTimeout: 20000,
+          });
+          const fromEmail = String(cfg.fromEmail || user).trim();
+          const fromName = String(cfg.fromName || "Nexus POS Backup").trim();
+          await transporter.sendMail({
+            from: `"${fromName.replace(/"/g, "")}" <${fromEmail}>`,
+            to,
+            subject,
+            text: textBody,
+            ...(canAttach ? { attachments: [{ filename: params.filename, path: params.filePath }] } : {}),
+          });
+          return {
+            status: "SENT",
+            message: canAttach
+              ? `Nakala imetumwa kwa ${to} (Settings SMTP + attachment).`
+              : `Taarifa ya backup imetumwa kwa ${to} (Settings SMTP).`,
+          };
+        } catch (err: any) {
+          return { status: "FAILED", message: `SMTP ya mfumo ilishindwa: ${err?.message || "Auth error"}` };
+        }
+      }
+    }
+
+    const resendApiKey = String(process.env.RESEND_API_KEY || "").trim();
+    if (resendApiKey) {
+      try {
+        const fromAddress = String(process.env.SMTP_FROM || "Nexus POS Backup <onboarding@resend.dev>").trim();
+        const response = await fetchWithTimeout("https://api.resend.com/emails", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${resendApiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            from: fromAddress,
+            to: [to],
+            subject,
+            text: textBody,
+          }),
+        }, 12000);
+        if (response.ok) {
+          return { status: "SENT", message: `Taarifa ya backup imetumwa kwa ${to} kupitia Resend.` };
+        }
+        return { status: "FAILED", message: `Resend API ilirudisha kosa (${response.status}).` };
+      } catch (err: any) {
+        return { status: "FAILED", message: `Resend error: ${err?.message || "Network error"}` };
+      }
+    }
+
+    return {
+      status: "SKIPPED",
+      message: "Backup imehifadhiwa kwenye seva. Weka SMTP_HOST/SMTP_USER/SMTP_PASS kwenye .env ili itumwe kwa email moja kwa moja.",
+    };
+  }
+
+  async function listSavedSystemBackups() {
+    await fs.promises.mkdir(SYSTEM_BACKUPS_DIR, { recursive: true });
+    const entries = await fs.promises.readdir(SYSTEM_BACKUPS_DIR, { withFileTypes: true });
+    const files: Array<{
+      filename: string;
+      format: "json" | "sql";
+      trigger: "AUTO" | "MANUAL" | "PRE_RESTORE";
+      sizeBytes: number;
+      createdAt: string;
+    }> = [];
+
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      if (!SAFE_BACKUP_FILENAME_RE.test(entry.name)) continue;
+      const fullPath = resolveSafeBackupFilePath(entry.name);
+      if (!fullPath) continue;
+      try {
+        const st = await fs.promises.stat(fullPath);
+        const lower = entry.name.toLowerCase();
+        const trigger: "AUTO" | "MANUAL" | "PRE_RESTORE" = lower.includes("_pre_restore_")
+          ? "PRE_RESTORE"
+          : lower.includes("_auto_")
+            ? "AUTO"
+            : "MANUAL";
+        files.push({
+          filename: entry.name,
+          format: lower.endsWith(".sql") ? "sql" : "json",
+          trigger,
+          sizeBytes: st.size,
+          createdAt: st.mtime.toISOString(),
+        });
+      } catch {}
+    }
+
+    files.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    return files;
+  }
+
+  async function pruneOldSystemBackups(retentionCount: number): Promise<void> {
+    const keep = Math.min(50, Math.max(2, Math.round(Number(retentionCount) || 10)));
+    const all = await listSavedSystemBackups();
+    const autoJson = all.filter((f) => f.trigger === "AUTO" && f.format === "json");
+    const autoSql = all.filter((f) => f.trigger === "AUTO" && f.format === "sql");
+    const preRestore = all.filter((f) => f.trigger === "PRE_RESTORE");
+
+    const toDelete = [
+      ...autoJson.slice(keep),
+      ...autoSql.slice(keep),
+      ...preRestore.slice(5),
+    ];
+
+    for (const item of toDelete) {
+      const target = resolveSafeBackupFilePath(item.filename);
+      if (target) {
+        await fs.promises.unlink(target).catch(() => {});
+      }
+    }
+  }
+
+  let isSystemBackupRunning = false;
+
+  async function runFullSystemBackup(
+    trigger: "MANUAL" | "AUTO" | "PRE_RESTORE"
+  ): Promise<{
+    success: boolean;
+    filename: string;
+    sqlFilename: string | null;
+    sizeBytes: number;
+    summary: any;
+    emailResult: { status: "SENT" | "SKIPPED" | "FAILED"; message: string };
+    config: SystemBackupConfig;
+  }> {
+    if (isSystemBackupRunning) {
+      throw new Error("Backup nyingine ya mfumo mzima inaendelea sasa hivi. Subiri sekunde chache.");
+    }
+    isSystemBackupRunning = true;
+    try {
+      await fs.promises.mkdir(SYSTEM_BACKUPS_DIR, { recursive: true });
+      const cfg = await readSystemBackupConfig();
+      const payload = await buildFullSystemBackupPayload(trigger);
+
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+      const baseName = `nexus_full_backup_${trigger.toLowerCase()}_${stamp}`;
+      const jsonFilename = `${baseName}.json`;
+      const jsonPath = resolveSafeBackupFilePath(jsonFilename);
+      if (!jsonPath) throw new Error("Invalid generated backup filename");
+
+      await writeJsonAtomic(jsonPath, payload);
+      const stat = await fs.promises.stat(jsonPath);
+
+      let sqlFilename: string | null = null;
+      if (cfg.includeSqlCopy && trigger !== "PRE_RESTORE") {
+        const candidateSql = `${baseName}.sql`;
+        const sqlPath = resolveSafeBackupFilePath(candidateSql);
+        if (sqlPath) {
+          const sqlContent = generateFullSystemSQLDump({
+            partitions: payload.partitions,
+            platformSettings: payload.platformSettings,
+            transactions: payload.transactions,
+            visitorLogs: payload.visitorLogs,
+            uploadedImages: payload.uploadedImages,
+            generatedAt: payload.generatedAt,
+          });
+          const tmpSql = `${sqlPath}.tmp.${process.pid}.${Date.now()}`;
+          await fs.promises.writeFile(tmpSql, sqlContent, "utf-8");
+          await fs.promises.rename(tmpSql, sqlPath);
+          sqlFilename = candidateSql;
+        }
+      }
+
+      await pruneOldSystemBackups(cfg.retentionCount);
+
+      let emailResult: { status: "SENT" | "SKIPPED" | "FAILED"; message: string } = {
+        status: "SKIPPED",
+        message: "Kutuma email kumezimwa.",
+      };
+
+      if (trigger !== "PRE_RESTORE" && cfg.sendEmailOnBackup && cfg.email.trim()) {
+        emailResult = await sendBackupEmailIfConfigured({
+          toEmail: cfg.email.trim(),
+          filename: jsonFilename,
+          filePath: jsonPath,
+          fileSizeBytes: stat.size,
+          trigger,
+          summary: payload.summary,
+        });
+      }
+
+      const updatedCfg =
+        trigger === "PRE_RESTORE"
+          ? cfg
+          : await writeSystemBackupConfig({
+              ...cfg,
+              lastRunAt: payload.generatedAt,
+              lastRunStatus: "SUCCESS",
+              lastRunMessage: `Backup imekamilika (${payload.summary.tenantsCount} biashara, ${payload.summary.partitionsCount} partitions).`,
+              lastRunFile: jsonFilename,
+              lastEmailStatus: emailResult.status,
+              lastEmailMessage: emailResult.message,
+            });
+
+      return {
+        success: true,
+        filename: jsonFilename,
+        sqlFilename,
+        sizeBytes: stat.size,
+        summary: payload.summary,
+        emailResult,
+        config: updatedCfg,
+      };
+    } catch (err: any) {
+      if (trigger !== "PRE_RESTORE") {
+        const cfg = await readSystemBackupConfig();
+        await writeSystemBackupConfig({
+          ...cfg,
+          lastRunAt: new Date().toISOString(),
+          lastRunStatus: "ERROR",
+          lastRunMessage: err?.message || "Backup failed",
+        }).catch(() => {});
+      }
+      throw err;
+    } finally {
+      isSystemBackupRunning = false;
+    }
+  }
+
+  // Background automatic full-system backup scheduler (checks every 60s)
+  setInterval(() => {
+    void (async () => {
+      try {
+        if (isSystemBackupRunning) return;
+        const cfg = await readSystemBackupConfig();
+        if (!cfg.enabled) return;
+        const intervalMs = Math.max(1, Number(cfg.intervalHours) || 24) * 60 * 60 * 1000;
+        const lastMs = cfg.lastRunAt && !isNaN(Date.parse(cfg.lastRunAt)) ? Date.parse(cfg.lastRunAt) : 0;
+        if (!lastMs || Date.now() - lastMs >= intervalMs) {
+          console.log(`[SystemBackup] Running scheduled AUTO backup (interval=${cfg.intervalHours}h)...`);
+          const res = await runFullSystemBackup("AUTO");
+          console.log(`[SystemBackup] AUTO backup completed: ${res.filename} (${res.emailResult.status})`);
+        }
+      } catch (e: any) {
+        console.warn("[SystemBackup] Scheduled backup error:", e?.message || e);
+      }
+    })();
+  }, 60 * 1000).unref();
+
+  // Vendor ONLY: Get auto-backup schedule config, email readiness, and live full-system stats
+  app.get("/api/vendor/system-backup/config", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const [config, emailChannel, files, livePayload] = await Promise.all([
+        readSystemBackupConfig(),
+        detectBackupEmailChannel(),
+        listSavedSystemBackups(),
+        buildFullSystemBackupPayload("DOWNLOAD"),
+      ]);
+      res.json({
+        success: true,
+        config,
+        emailChannel,
+        backupsCount: files.length,
+        totalBackupBytes: files.reduce((sum, f) => sum + f.sizeBytes, 0),
+        liveSummary: livePayload.summary,
+        mysqlConnected: isMySQLConnected(),
+      });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "Imeshindwa kusoma mipangilio ya backup." });
+    }
+  });
+
+  // Vendor ONLY: Update auto-backup schedule & email config
+  app.post("/api/vendor/system-backup/config", apiSensitiveLimiter, async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const existing = await readSystemBackupConfig();
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const email = typeof body.email === "string" ? body.email.trim() : existing.email;
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return res.status(400).json({ success: false, error: "Tafadhali weka anwani ya email iliyo sahihi." });
+      }
+      const rawInterval = Number(body.intervalHours ?? existing.intervalHours);
+      const intervalHours = ALLOWED_BACKUP_INTERVAL_HOURS.includes(rawInterval)
+        ? rawInterval
+        : Math.min(168, Math.max(1, Math.round(rawInterval || 24)));
+      const retentionCount = Math.min(50, Math.max(2, Math.round(Number(body.retentionCount ?? existing.retentionCount) || 10)));
+
+      const googleDriveEmail =
+        typeof body.googleDriveEmail === "string" ? body.googleDriveEmail.trim() : existing.googleDriveEmail;
+      if (googleDriveEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(googleDriveEmail)) {
+        return res.status(400).json({ success: false, error: "Tafadhali weka email halali ya Google Drive." });
+      }
+      const rawDriveInterval = Number(body.googleDriveIntervalHours ?? existing.googleDriveIntervalHours);
+      const googleDriveIntervalHours = ALLOWED_BACKUP_INTERVAL_HOURS.includes(rawDriveInterval)
+        ? rawDriveInterval
+        : Math.min(168, Math.max(1, Math.round(rawDriveInterval || 24)));
+      const googleDriveFolderName =
+        typeof body.googleDriveFolderName === "string" && body.googleDriveFolderName.trim()
+          ? body.googleDriveFolderName.trim().replace(/['"\\]/g, "").slice(0, 80)
+          : existing.googleDriveFolderName || "NexusPOS Backups";
+
+      const saved = await writeSystemBackupConfig({
+        ...existing,
+        enabled: typeof body.enabled === "boolean" ? body.enabled : existing.enabled,
+        email,
+        sendEmailOnBackup: typeof body.sendEmailOnBackup === "boolean" ? body.sendEmailOnBackup : existing.sendEmailOnBackup,
+        intervalHours,
+        retentionCount,
+        includeSqlCopy: typeof body.includeSqlCopy === "boolean" ? body.includeSqlCopy : existing.includeSqlCopy,
+        googleDriveEnabled: typeof body.googleDriveEnabled === "boolean" ? body.googleDriveEnabled : existing.googleDriveEnabled,
+        googleDriveEmail,
+        googleDriveFolderName,
+        googleDriveIntervalHours,
+        googleDriveIncludeSql: typeof body.googleDriveIncludeSql === "boolean" ? body.googleDriveIncludeSql : existing.googleDriveIncludeSql,
+        googleDriveSyncImages: typeof body.googleDriveSyncImages === "boolean" ? body.googleDriveSyncImages : existing.googleDriveSyncImages,
+      });
+
+      const emailChannel = await detectBackupEmailChannel();
+      res.json({
+        success: true,
+        config: saved,
+        emailChannel,
+        message: saved.googleDriveEnabled || saved.enabled
+          ? "Mipangilio ya Automatic Backup (Google Drive & Seva) imehifadhiwa kikamilifu!"
+          : "Mipangilio ya backup ya mfumo mzima imehifadhiwa.",
+      });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "Imeshindwa kuhifadhi mipangilio ya backup." });
+    }
+  });
+
+  // Vendor ONLY: Record latest Google Drive sync status (metadata only, no tokens)
+  app.post("/api/vendor/system-backup/drive-status", apiSensitiveLimiter, async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const existing = await readSystemBackupConfig();
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const status = body.status === "ERROR" ? "ERROR" : "SUCCESS";
+      const file = typeof body.filename === "string" ? body.filename.trim().slice(0, 180) : existing.googleDriveLastSyncFile;
+      const message = typeof body.message === "string" ? body.message.trim().slice(0, 300) : null;
+      const email =
+        typeof body.email === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email.trim())
+          ? body.email.trim()
+          : existing.googleDriveEmail;
+
+      const saved = await writeSystemBackupConfig({
+        ...existing,
+        googleDriveEmail: email,
+        googleDriveLastSyncAt: new Date().toISOString(),
+        googleDriveLastSyncStatus: status,
+        googleDriveLastSyncFile: file || null,
+        googleDriveLastSyncMessage: message,
+      });
+
+      res.json({ success: true, config: saved });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "Imeshindwa kuhifadhi taarifa ya Google Drive sync." });
+    }
+  });
+
+  // Vendor ONLY: List all saved server backup snapshots
+  app.get("/api/vendor/system-backup/list", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const files = await listSavedSystemBackups();
+      res.json({ success: true, files });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "Imeshindwa kuorodhesha nakala za backup." });
+    }
+  });
+
+  // Vendor ONLY: Trigger an immediate full-system backup snapshot on server
+  app.post("/api/vendor/system-backup/run", apiSensitiveLimiter, async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const result = await runFullSystemBackup("MANUAL");
+      const files = await listSavedSystemBackups();
+      res.json({
+        ...result,
+        files,
+        message: `Backup kamili ya mfumo mzima (${result.filename}) imehifadhiwa kikamilifu!`,
+      });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "Imeshindwa kutengeneza backup ya mfumo mzima." });
+    }
+  });
+
+  // Vendor ONLY: Direct download of complete full-system JSON database archive
+  app.get("/api/vendor/system-backup/export-json", async (req, res) => {
+    if (!requireVendor(req, res)) return;
+    try {
+      const payload = await buildFullSystemBackupPayload("DOWNLOAD");
+      const dateTag = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="nexus_pos_FULL_SYSTEM_${dateTag}.json"`);
+      res.send(JSON.stringify(payload, null, 2));
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "Imeshindwa kupakua database ya mfumo mzima (JSON)." });
+    }
+  });
+
+  // Vendor ONLY: Direct download of complete full-system SQL MySQL dump
+  app.get("/api/vendor/system-backup/export-sql", async (req, res) => {
+    if (!requireVendor(req, res)) return;
+    try {
+      const payload = await buildFullSystemBackupPayload("DOWNLOAD");
+      const sqlContent = generateFullSystemSQLDump({
+        partitions: payload.partitions,
+        platformSettings: payload.platformSettings,
+        transactions: payload.transactions,
+        visitorLogs: payload.visitorLogs,
+        uploadedImages: payload.uploadedImages,
+        generatedAt: payload.generatedAt,
+      });
+      const dateTag = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+      res.setHeader("Content-Type", "application/sql; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="nexus_pos_FULL_SYSTEM_${dateTag}.sql"`);
+      res.send(sqlContent);
+    } catch (e: any) {
+      res.status(500).send(`-- Error generating full-system SQL backup: ${e?.message || "Unknown error"}`);
+    }
+  });
+
+  // Vendor ONLY: Export all customer product & store images (public/uploads + embedded base64) for Google Drive folder sync
+  app.get("/api/vendor/system-backup/images", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const payload = await buildFullSystemBackupPayload("DOWNLOAD");
+      const allImages: Array<{
+        fileName: string;
+        mimeType: string;
+        sizeBytes: number;
+        base64Data: string;
+        source: "upload" | "embedded";
+      }> = [];
+      const seenNames = new Set<string>();
+
+      // 1. All files stored in public/uploads/
+      for (const img of payload.uploadedImages || []) {
+        if (!img.fileName || !img.base64Data) continue;
+        seenNames.add(img.fileName);
+        allImages.push({
+          fileName: img.fileName,
+          mimeType: img.mimeType,
+          sizeBytes: img.sizeBytes,
+          base64Data: img.base64Data,
+          source: "upload",
+        });
+      }
+
+      // 2. Embedded base64 product images across all tenants
+      for (const part of payload.partitions) {
+        const productsList = Array.isArray(part.store?.products) ? part.store.products : [];
+        for (const p of productsList) {
+          const rawImg = p?.imageUrl || p?.image;
+          if (typeof rawImg !== "string" || !rawImg.startsWith("data:image/")) continue;
+          const m = rawImg.match(/^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,(.+)$/i);
+          if (!m) continue;
+          const mimeType = m[1].toLowerCase() === "image/jpg" ? "image/jpeg" : m[1].toLowerCase();
+          const b64 = m[2];
+          const ext = mimeType.split("/")[1] === "jpeg" ? "jpg" : mimeType.split("/")[1];
+          const safeTenant = String(part.tenantId || "default").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24);
+          const safeProd = String(p?.sku || p?.name || p?.id || "item")
+            .replace(/[^a-zA-Z0-9_-]/g, "_")
+            .replace(/_+/g, "_")
+            .slice(0, 48);
+          const fileName = `prod_${safeTenant}_${safeProd}_${String(p?.id || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 12)}.${ext}`;
+          if (seenNames.has(fileName)) continue;
+          const sizeBytes = Math.floor((b64.length * 3) / 4);
+          if (sizeBytes <= 0 || sizeBytes > MAX_BACKUP_IMAGE_BYTES) continue;
+          seenNames.add(fileName);
+          allImages.push({
+            fileName,
+            mimeType,
+            sizeBytes,
+            base64Data: b64,
+            source: "embedded",
+          });
+        }
+      }
+
+      res.json({
+        success: true,
+        count: allImages.length,
+        totalBytes: allImages.reduce((sum, i) => sum + i.sizeBytes, 0),
+        images: allImages,
+      });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "Imeshindwa kukusanya picha za bidhaa." });
+    }
+  });
+
+  // Vendor ONLY: Download a specific saved backup snapshot from backups/system/
+  app.get("/api/vendor/system-backup/download/:filename", async (req, res) => {
+    if (!requireVendor(req, res)) return;
+    try {
+      const filename = String(req.params.filename || "").trim();
+      const targetPath = resolveSafeBackupFilePath(filename);
+      if (!targetPath || !fs.existsSync(targetPath)) {
+        return res.status(404).json({ success: false, error: "Faili la backup halikupatikana." });
+      }
+      const isSql = filename.toLowerCase().endsWith(".sql");
+      res.setHeader("Content-Type", isSql ? "application/sql; charset=utf-8" : "application/json; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      const stream = fs.createReadStream(targetPath);
+      stream.pipe(res);
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "Imeshindwa kupakua faili la backup." });
+    }
+  });
+
+  // Vendor ONLY: Delete a saved backup snapshot file
+  app.delete("/api/vendor/system-backup/file/:filename", apiSensitiveLimiter, async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const filename = String(req.params.filename || "").trim();
+      const targetPath = resolveSafeBackupFilePath(filename);
+      if (!targetPath || !fs.existsSync(targetPath)) {
+        return res.status(404).json({ success: false, error: "Faili la backup halikupatikana." });
+      }
+      await fs.promises.unlink(targetPath);
+      const files = await listSavedSystemBackups();
+      res.json({ success: true, files, message: `Faili ${filename} limefutwa.` });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "Imeshindwa kufuta faili la backup." });
+    }
+  });
+
+  // Vendor ONLY: Upload & Restore ENTIRE system database (supports full-system .json, .sql, or saved server snapshot)
+  app.post("/api/vendor/system-backup/restore", apiSensitiveLimiter, async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      let rawBackupObj: any = null;
+      let rawSqlText: string | null = null;
+
+      if (typeof body.snapshotFilename === "string" && body.snapshotFilename.trim()) {
+        const snapPath = resolveSafeBackupFilePath(body.snapshotFilename.trim());
+        if (!snapPath || !fs.existsSync(snapPath)) {
+          return res.status(404).json({ success: false, error: "Faili la snapshot lililochaguliwa halikupatikana kwenye seva." });
+        }
+        const fileContent = await fs.promises.readFile(snapPath, "utf-8");
+        if (body.snapshotFilename.toLowerCase().endsWith(".sql")) {
+          rawSqlText = fileContent;
+        } else {
+          rawBackupObj = JSON.parse(fileContent);
+        }
+      } else if (typeof body.sql === "string" && body.sql.trim()) {
+        rawSqlText = body.sql;
+      } else if (body.backup && typeof body.backup === "object") {
+        rawBackupObj = body.backup;
+      } else if (body.format === "NEXUS_POS_FULL_SYSTEM_BACKUP" || Array.isArray(body.partitions)) {
+        rawBackupObj = body;
+      } else {
+        return res.status(400).json({
+          success: false,
+          error: "Tafadhali pakia faili halali la Nexus POS (.json au .sql) au chagua snapshot iliyohifadhiwa.",
+        });
+      }
+
+      let partitionsToRestore: Array<{ tenantId: string; businessType: string; store: any }> = [];
+      let platformSettingsToRestore: any = undefined;
+      let transactionsToRestore: any[] | undefined = undefined;
+      let visitorLogsToRestore: any[] | undefined = undefined;
+      let uploadedImagesToRestore: Array<{ fileName: string; base64Data: string }> = [];
+
+      if (rawSqlText !== null) {
+        const parsedSql = parseFullSystemSQLDump(rawSqlText);
+        if (!parsedSql.partitions || parsedSql.partitions.length === 0) {
+          return res.status(400).json({
+            success: false,
+            error: "Faili la .sql halina data halali ya Nexus POS (hakuna jedwali za nexus_* au nexus_system_store).",
+          });
+        }
+        partitionsToRestore = parsedSql.partitions;
+        platformSettingsToRestore = parsedSql.platformSettings;
+        transactionsToRestore = parsedSql.transactions;
+        visitorLogsToRestore = parsedSql.visitorLogs;
+        if (Array.isArray(parsedSql.uploadedImages)) {
+          uploadedImagesToRestore = parsedSql.uploadedImages;
+        }
+      } else {
+        const cleaned = stripDangerousKeysDeep(rawBackupObj);
+        if (cleaned?.format === "NEXUS_POS_FULL_SYSTEM_BACKUP" && Array.isArray(cleaned.partitions)) {
+          partitionsToRestore = cleaned.partitions.filter(
+            (p: any) => p && typeof p === "object" && p.store && typeof p.store === "object"
+          );
+          if (cleaned.platformSettings && typeof cleaned.platformSettings === "object" && !Array.isArray(cleaned.platformSettings)) {
+            platformSettingsToRestore = cleaned.platformSettings;
+          }
+          if (Array.isArray(cleaned.transactions)) {
+            transactionsToRestore = cleaned.transactions;
+          }
+          if (Array.isArray(cleaned.visitorLogs)) {
+            visitorLogsToRestore = cleaned.visitorLogs;
+          }
+          if (Array.isArray(cleaned.uploadedImages)) {
+            uploadedImagesToRestore = cleaned.uploadedImages.filter(
+              (img: any) => img && typeof img.fileName === "string" && typeof img.base64Data === "string"
+            );
+          }
+        } else if (cleaned && typeof cleaned === "object" && (Array.isArray(cleaned.products) || Array.isArray(cleaned.sales) || Array.isArray(cleaned.users) || cleaned.settings)) {
+          // Graceful fallback: single-tenant JSON backup uploaded here
+          const singleTenant = validateTenantId(cleaned?.settings?.tenantId, DEFAULT_TENANT_ID);
+          const singleBType = validateBusinessType(cleaned?.settings?.businessType, "RETAIL");
+          partitionsToRestore = [{ tenantId: singleTenant, businessType: singleBType, store: cleaned }];
+        } else {
+          return res.status(400).json({
+            success: false,
+            error: "Muundo wa faili la JSON si sahihi. Hakikisha ni faili la backup ya Nexus POS.",
+          });
+        }
+      }
+
+      if (partitionsToRestore.length === 0) {
+        return res.status(400).json({
+          success: false,
+          error: "Faili hili halina taarifa zozote za biashara za kurejesha.",
+        });
+      }
+
+      // Automatic safety snapshot before applying full-system restore
+      let safetySnapshotFile: string | null = null;
+      try {
+        const pre = await runFullSystemBackup("PRE_RESTORE");
+        safetySnapshotFile = pre.filename;
+      } catch (snapErr: any) {
+        console.warn("[SystemRestore] Pre-restore safety snapshot warning:", snapErr?.message);
+      }
+
+      let restoredPartitions = 0;
+      let totalProducts = 0;
+      let totalSales = 0;
+      let totalCustomers = 0;
+      let totalUsers = 0;
+      let restoredImagesCount = 0;
+      const restoredTenants = new Set<string>();
+
+      for (const part of partitionsToRestore) {
+        const safeTenant = validateTenantId(part.tenantId, DEFAULT_TENANT_ID);
+        const safeBType = validateBusinessType(part.businessType, "RETAIL");
+        const cleanStore = stripDangerousKeysDeep(part.store);
+        const sanitized = sanitizeServerStore(cleanStore, safeBType, safeTenant);
+
+        await writePartitionFileAtomic(safeBType, safeTenant, sanitized);
+        if (isMySQLConnected()) {
+          await saveStoreToMySQL(sanitized, safeBType, { syncRelational: true, tenantId: safeTenant }).catch((e) => {
+            console.warn(`[SystemRestore] MySQL sync warning for ${safeTenant}/${safeBType}:`, e?.message);
+          });
+        }
+
+        restoredPartitions++;
+        restoredTenants.add(safeTenant);
+        totalProducts += Array.isArray(sanitized.products) ? sanitized.products.length : 0;
+        totalSales += Array.isArray(sanitized.sales) ? sanitized.sales.length : 0;
+        totalCustomers += Array.isArray(sanitized.customers) ? sanitized.customers.length : 0;
+        totalUsers += Array.isArray(sanitized.users) ? sanitized.users.length : 0;
+      }
+
+      // Safely restore all uploaded product/store images back to public/uploads/
+      if (uploadedImagesToRestore.length > 0) {
+        await fs.promises.mkdir(UPLOADS_DIR, { recursive: true });
+        for (const img of uploadedImagesToRestore) {
+          const targetPath = resolveSafeUploadImagePath(img.fileName);
+          if (!targetPath) continue;
+          try {
+            const cleanB64 = String(img.base64Data).replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, "");
+            const buf = Buffer.from(cleanB64, "base64");
+            if (buf.length === 0 || buf.length > MAX_BACKUP_IMAGE_BYTES) continue;
+            await fs.promises.writeFile(targetPath, buf);
+            restoredImagesCount++;
+          } catch {}
+        }
+      }
+
+      if (platformSettingsToRestore && typeof platformSettingsToRestore === "object") {
+        const cleanPlatform = stripDangerousKeysDeep(platformSettingsToRestore);
+        await writeJsonAtomic(SETTINGS_FILE, cleanPlatform);
+        settingsCache.clear();
+      }
+
+      if (Array.isArray(transactionsToRestore)) {
+        await writeJsonAtomic(TRANSACTIONS_FILE, stripDangerousKeysDeep(transactionsToRestore));
+      }
+
+      if (Array.isArray(visitorLogsToRestore)) {
+        await writeJsonAtomic(VISITOR_LOGS_FILE, stripDangerousKeysDeep(visitorLogsToRestore));
+      }
+
+      storeCache.clear();
+      dbStatusCache.clear();
+      broadcastUpdate({
+        type: "store_updated",
+        subType: "full_system_restored",
+      });
+
+      const files = await listSavedSystemBackups();
+
+      res.json({
+        success: true,
+        safetySnapshotFile,
+        files,
+        summary: {
+          tenantsCount: restoredTenants.size,
+          partitionsCount: restoredPartitions,
+          totalProducts,
+          totalSales,
+          totalCustomers,
+          totalUsers,
+          restoredImagesCount,
+          platformSettingsRestored: Boolean(platformSettingsToRestore),
+          transactionsRestored: Array.isArray(transactionsToRestore) ? transactionsToRestore.length : 0,
+        },
+        message: `Database ya mfumo mzima imerejeshwa kikamilifu (${restoredTenants.size} biashara, ${restoredPartitions} partitions, picha ${restoredImagesCount})! Nakala ya tahadhari ilihifadhiwa kabla ya kurejesha.`,
+      });
+    } catch (e: any) {
+      console.error("[SystemRestore] Restore failed:", e);
+      res.status(500).json({ success: false, error: e?.message || "Imeshindwa kurejesha database ya mfumo mzima." });
+    }
+  });
+
   // Registration Step 1: Send 6-digit Email OTP before creating a new business account
   app.post("/api/auth/register/send-otp", async (req, res) => {
     res.setHeader("Content-Type", "application/json");
@@ -6219,29 +9585,31 @@ async function startServer() {
         });
       }
 
-      // Check username availability across ALL tenants BEFORE sending OTP
-      if (rawUsername) {
-        if (rawUsername === "vendor") {
+      const rawPhone = String(req.body?.phone || "").trim();
+
+      // Check username, email, and phone uniqueness across ALL tenants BEFORE sending OTP
+      if (rawUsername === "vendor") {
+        return res.status(400).json({
+          success: false,
+          code: "USERNAME_RESERVED",
+          error: 'Jina la mtumiaji "vendor" limehifadhiwa kwa ajili ya mtoa mfumo.',
+        });
+      }
+      try {
+        const allParts = await listAllTenantPartitions();
+        const conflict = await findRegistrationConflict(allParts, {
+          username: rawUsername || undefined,
+          email: rawEmail,
+          phone: rawPhone || undefined,
+        });
+        if (conflict) {
           return res.status(400).json({
             success: false,
-            error: 'Jina la mtumiaji "vendor" limehifadhiwa kwa ajili ya mtoa mfumo.',
+            code: conflict.code,
+            error: conflict.error,
           });
         }
-        try {
-          const allParts = await listAllTenantPartitions();
-          for (const ep of allParts) {
-            const raw = await fs.promises.readFile(ep.filePath, "utf-8");
-            const store = JSON.parse(raw || "{}");
-            const usersList: any[] = Array.isArray(store?.users) ? store.users : [];
-            if (usersList.some((u: any) => String(u?.username || "").toLowerCase().trim() === rawUsername)) {
-              return res.status(400).json({
-                success: false,
-                error: `Jina la mtumiaji "${rawUsername}" tayari lipo. Tafadhali chagua jina lingine.`,
-              });
-            }
-          }
-        } catch {}
-      }
+      } catch {}
 
       // Enforce per-email resend cooldown (60 seconds)
       const existingRec = registrationOtpStore.get(rawEmail);
@@ -6694,6 +10062,9 @@ async function startServer() {
         ownerName: string;
         username: string;
         safeUser: any;
+        branches?: any[];
+        activeBranchId?: string;
+        storeAddress?: string;
       }
 
       const ALL_SYSTEM_B_TYPES = ['RETAIL', 'CAR_WASH', 'RESTAURANT', 'PHARMACY', 'STATIONERY', 'MICROFINANCE'];
@@ -6752,6 +10123,11 @@ async function startServer() {
                     store?.settings?.storeName ||
                     `Biashara (${effectiveBType})`
                   );
+              const candidateBranches = Array.isArray(store?.settings?.branches)
+                ? store.settings.branches
+                    .filter((b: any) => b && typeof b === "object" && b.id && (!b.tenantId || String(b.tenantId).trim() === resolvedTenantId))
+                    .map((b: any) => ({ ...b, tenantId: resolvedTenantId }))
+                : [];
               matches.push({
                 tenantId: resolvedTenantId,
                 businessType: effectiveBType,
@@ -6759,6 +10135,9 @@ async function startServer() {
                 ownerName: String(found.name || found.username || "Owner"),
                 username: String(found.username || cleanUsername),
                 safeUser,
+                branches: candidateBranches,
+                activeBranchId: String(store?.settings?.activeBranchId || candidateBranches[0]?.id || "branch_main"),
+                storeAddress: String(store?.settings?.storeAddress || found.address || ""),
               });
             }
           }
@@ -6772,11 +10151,46 @@ async function startServer() {
         return res.status(401).json({ success: false, error: "Invalid username or password" });
       }
 
-      if (matches.length > 1 && !requestedTenant) {
+      // Deduplicate leaked "default" ghost copies when a matching real ten_* business exists
+      let effectiveMatches = matches;
+      const realTenantMatches = matches.filter((m) => m.tenantId !== DEFAULT_TENANT_ID);
+      if (realTenantMatches.length > 0 && matches.some((m) => m.tenantId === DEFAULT_TENANT_ID)) {
+        let foundLeakedDefaultGhost = false;
+        effectiveMatches = matches.filter((m) => {
+          if (m.tenantId !== DEFAULT_TENANT_ID) return true;
+          const roleUpper = String(m.safeUser?.role || "").toUpperCase();
+          const uname = String(m.username || "").toLowerCase().trim();
+          if (roleUpper === "VENDOR" || uname === "vendor") return true;
+          const isMasterAdmin =
+            roleUpper === "ADMIN" &&
+            uname === "admin" &&
+            !m.safeUser?.businessName &&
+            !m.safeUser?.userSubscription;
+          if (isMasterAdmin) return true;
+
+          const isGhostOfRealTenant = realTenantMatches.some((rt) => {
+            const sameUserId = Boolean(m.safeUser?.id && rt.safeUser?.id && String(m.safeUser.id) === String(rt.safeUser.id));
+            const sameBizAndOwner =
+              m.businessName.trim().toLowerCase() === rt.businessName.trim().toLowerCase() &&
+              m.ownerName.trim().toLowerCase() === rt.ownerName.trim().toLowerCase();
+            return sameUserId || sameBizAndOwner;
+          });
+          if (isGhostOfRealTenant) {
+            foundLeakedDefaultGhost = true;
+            return false;
+          }
+          return true;
+        });
+        if (foundLeakedDefaultGhost) {
+          void cleanupLeakedTenantUsersFromDefault().catch(() => {});
+        }
+      }
+
+      if (effectiveMatches.length > 1 && !requestedTenant) {
         return res.json({
           success: false,
           requireTenantSelection: true,
-          tenantMatches: matches.map((m) => ({
+          tenantMatches: effectiveMatches.map((m) => ({
             tenantId: m.tenantId,
             businessType: m.businessType,
             businessName: m.businessName,
@@ -6786,7 +10200,7 @@ async function startServer() {
         });
       }
 
-      const chosen = matches[0];
+      const chosen = effectiveMatches[0];
       const token = issueSessionToken(chosen.safeUser, chosen.tenantId);
       setSessionCookie(req, res, token);
       return res.json({
@@ -6795,9 +10209,362 @@ async function startServer() {
         businessType: chosen.businessType,
         tenantId: chosen.tenantId,
         token,
+        ...(Array.isArray(chosen.branches) && chosen.branches.length > 0 ? { branches: chosen.branches } : {}),
+        ...(chosen.activeBranchId ? { activeBranchId: chosen.activeBranchId } : {}),
+        ...(chosen.storeAddress ? { storeAddress: chosen.storeAddress } : {}),
       });
     } catch (e: any) {
       res.status(500).json({ success: false, error: e.message || "Login failed" });
+    }
+  });
+
+  // ===========================================================================
+  // Cryptographic Firebase Google ID Token Verification (RS256 via Google X.509)
+  // ===========================================================================
+  let cachedFirebaseProjectId: string | null = null;
+  function getFirebaseProjectId(): string {
+    if (cachedFirebaseProjectId) return cachedFirebaseProjectId;
+    const fromEnv = String(process.env.FIREBASE_PROJECT_ID || "").trim();
+    if (fromEnv) {
+      cachedFirebaseProjectId = fromEnv;
+      return fromEnv;
+    }
+    try {
+      const cfgPath = path.join(process.cwd(), "firebase-applet-config.json");
+      if (fs.existsSync(cfgPath)) {
+        const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+        if (typeof parsed?.projectId === "string" && parsed.projectId.trim()) {
+          const pid = parsed.projectId.trim();
+          cachedFirebaseProjectId = pid;
+          return pid;
+        }
+      }
+    } catch {
+      // Fallback empty
+    }
+    return "";
+  }
+
+  let firebaseCertsCache: { certs: Record<string, string>; expiresAt: number } = {
+    certs: {},
+    expiresAt: 0,
+  };
+
+  async function getFirebasePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
+    const now = Date.now();
+    if (!forceRefresh && firebaseCertsCache.expiresAt > now && Object.keys(firebaseCertsCache.certs).length > 0) {
+      return firebaseCertsCache.certs;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const res = await fetch(
+        "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com",
+        { signal: controller.signal }
+      );
+      if (!res.ok) {
+        throw new Error(`Failed to fetch Google public keys (${res.status})`);
+      }
+      const certs = (await res.json()) as Record<string, string>;
+      const cacheControl = res.headers.get("cache-control") || "";
+      const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+      const maxAgeSec = maxAgeMatch ? Math.min(21600, Math.max(60, Number(maxAgeMatch[1]))) : 3600;
+      firebaseCertsCache = {
+        certs: certs && typeof certs === "object" ? certs : {},
+        expiresAt: Date.now() + maxAgeSec * 1000,
+      };
+      return firebaseCertsCache.certs;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function verifyFirebaseGoogleIdToken(idToken: string): Promise<{
+    uid: string;
+    email: string;
+    name: string;
+    picture?: string;
+  }> {
+    const raw = String(idToken || "").trim();
+    if (!raw || raw.length > 8192) {
+      throw new Error("Invalid Google authentication token.");
+    }
+    const parts = raw.split(".");
+    if (parts.length !== 3) {
+      throw new Error("Malformed Google authentication token.");
+    }
+    const [headerB64, payloadB64, sigB64] = parts;
+
+    let header: any;
+    let payload: any;
+    try {
+      header = JSON.parse(Buffer.from(headerB64, "base64url").toString("utf8"));
+      payload = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+    } catch {
+      throw new Error("Unable to decode Google authentication token.");
+    }
+
+    if (header?.alg !== "RS256" || typeof header?.kid !== "string" || !header.kid.trim()) {
+      throw new Error("Unsupported Google token signature algorithm.");
+    }
+
+    const projectId = getFirebaseProjectId();
+    if (!projectId) {
+      throw new Error("Firebase project ID is not configured on the server.");
+    }
+
+    let certs = await getFirebasePublicCerts(false);
+    let certPem = certs[header.kid];
+    if (!certPem) {
+      certs = await getFirebasePublicCerts(true);
+      certPem = certs[header.kid];
+    }
+    if (!certPem || typeof certPem !== "string") {
+      throw new Error("Google signing certificate not found.");
+    }
+
+    const verifier = crypto.createVerify("RSA-SHA256");
+    verifier.update(`${headerB64}.${payloadB64}`);
+    verifier.end();
+    const signatureBuf = Buffer.from(sigB64, "base64url");
+    const validSig = verifier.verify(certPem, signatureBuf);
+    if (!validSig) {
+      throw new Error("Google token signature verification failed.");
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const expectedIssuer = `https://securetoken.google.com/${projectId}`;
+    if (payload?.aud !== projectId || payload?.iss !== expectedIssuer) {
+      throw new Error("Google token project audience mismatch.");
+    }
+    if (typeof payload?.sub !== "string" || !payload.sub.trim() || payload.sub.length > 128) {
+      throw new Error("Invalid Google token subject.");
+    }
+    if (typeof payload?.exp !== "number" || payload.exp <= nowSec) {
+      throw new Error("Google sign-in token expired. Please try again.");
+    }
+    if (typeof payload?.iat !== "number" || payload.iat > nowSec + 300) {
+      throw new Error("Google token issued-at time is invalid.");
+    }
+    if (typeof payload?.auth_time === "number" && payload.auth_time > nowSec + 300) {
+      throw new Error("Google token auth time is invalid.");
+    }
+    if (payload?.firebase?.sign_in_provider !== "google.com") {
+      throw new Error("Only Google sign-in provider tokens are accepted.");
+    }
+
+    const verifiedEmail = String(payload?.email || "").toLowerCase().trim();
+    if (!verifiedEmail || payload?.email_verified !== true || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(verifiedEmail)) {
+      throw new Error("Google account email must be verified.");
+    }
+
+    return {
+      uid: payload.sub.trim(),
+      email: verifiedEmail,
+      name: String(payload?.name || verifiedEmail.split("@")[0] || "Business Owner").trim(),
+      picture: typeof payload?.picture === "string" ? payload.picture : undefined,
+    };
+  }
+
+  // Business Owner Google Sign-In Endpoint (verifies Google/Firebase ID token cryptographically, matches registered business owner email)
+  app.post("/api/auth/google-login", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    try {
+      const { idToken, preferredBusinessType, chosenTenantId, chosenBusinessType } = req.body || {};
+      if (typeof idToken !== "string" || !idToken.trim()) {
+        return res.status(400).json({ success: false, error: "Google ID token is required." });
+      }
+
+      let verified: { uid: string; email: string; name: string; picture?: string };
+      try {
+        verified = await verifyFirebaseGoogleIdToken(idToken);
+      } catch (verifyErr: any) {
+        return res.status(401).json({
+          success: false,
+          code: "INVALID_GOOGLE_TOKEN",
+          error: verifyErr?.message || "Uthibitisho wa akaunti ya Google umeshindikana. Jaribu tena.",
+        });
+      }
+
+      const preferredBType = preferredBusinessType ? validateBusinessType(preferredBusinessType, "RETAIL") : null;
+      const requestedBType = chosenBusinessType ? validateBusinessType(chosenBusinessType, "RETAIL") : null;
+      const requestedTenant = chosenTenantId ? validateTenantId(chosenTenantId, "") : null;
+
+      const allPartitions = await listAllTenantPartitions();
+      allPartitions.sort((a, b) => {
+        if (requestedTenant) {
+          const aMatch = a.tenantId === requestedTenant ? 0 : 1;
+          const bMatch = b.tenantId === requestedTenant ? 0 : 1;
+          if (aMatch !== bMatch) return aMatch - bMatch;
+        }
+        const priorityBType = requestedBType || preferredBType;
+        if (priorityBType) {
+          const aBMatch = a.businessType === priorityBType ? 0 : 1;
+          const bBMatch = b.businessType === priorityBType ? 0 : 1;
+          if (aBMatch !== bBMatch) return aBMatch - bBMatch;
+        }
+        const aDefault = a.tenantId === DEFAULT_TENANT_ID ? 1 : 0;
+        const bDefault = b.tenantId === DEFAULT_TENANT_ID ? 1 : 0;
+        return aDefault - bDefault;
+      });
+
+      interface GoogleLoginCandidate {
+        tenantId: string;
+        businessType: string;
+        businessName: string;
+        ownerName: string;
+        username: string;
+        safeUser: any;
+        branches?: any[];
+        activeBranchId?: string;
+        storeAddress?: string;
+      }
+
+      const matches: GoogleLoginCandidate[] = [];
+      const seenTenants = new Set<string>();
+
+      for (const part of allPartitions) {
+        if (requestedTenant && part.tenantId !== requestedTenant) continue;
+        try {
+          const store = await loadCachedPartitionStore(part.businessType, part.tenantId);
+          if (!store || typeof store !== "object") continue;
+          const usersList: any[] = Array.isArray(store.users) ? store.users : [];
+          const storeSettings = store.settings && typeof store.settings === "object" ? store.settings : {};
+          const storeEmail = String(storeSettings.storeEmail || "").toLowerCase().trim();
+
+          for (const u of usersList) {
+            if (!u || typeof u !== "object") continue;
+            const uname = String(u.username || "").toLowerCase().trim();
+            const role = String(u.role || "").toUpperCase();
+            // Strictly Business Owner (ADMIN) accounts only; never allow VENDOR or unconfigured default Master Admin
+            if (role !== "ADMIN" || uname === "vendor" || u.active === false) continue;
+
+            const isUnconfiguredTemplate =
+              String(u.id) === "1" &&
+              uname === "admin" &&
+              !u.businessName &&
+              !u.userSubscription &&
+              part.tenantId === DEFAULT_TENANT_ID;
+            if (isUnconfiguredTemplate) continue;
+
+            const directEmail = String(u.email || "").toLowerCase().trim();
+            const subEmail = String(u.userSubscription?.customerEmail || "").toLowerCase().trim();
+            const emailMatches =
+              directEmail === verified.email ||
+              subEmail === verified.email ||
+              (!directEmail && !subEmail && storeEmail === verified.email);
+
+            if (!emailMatches) continue;
+
+            const resolvedTenantId = part.tenantId;
+            if (seenTenants.has(resolvedTenantId)) continue;
+            seenTenants.add(resolvedTenantId);
+
+            const effectiveAllowed =
+              Array.isArray(u.allowedBusinessTypes) && u.allowedBusinessTypes.length > 0
+                ? u.allowedBusinessTypes
+                : [part.businessType];
+            const effectiveBType =
+              effectiveAllowed.length === 1
+                ? validateBusinessType(effectiveAllowed[0], part.businessType as any)
+                : requestedBType && effectiveAllowed.includes(requestedBType)
+                  ? requestedBType
+                  : preferredBType && effectiveAllowed.includes(preferredBType)
+                    ? preferredBType
+                    : part.businessType;
+
+            const { password: _omittedPwd, ...userWithoutPwd } = u;
+            const safeUser = {
+              ...userWithoutPwd,
+              tenantId: resolvedTenantId,
+              allowedBusinessTypes: effectiveAllowed,
+            };
+            const bizName = String(
+              u.businessName ||
+                u.userSubscription?.businessName ||
+                storeSettings.storeName ||
+                `Biashara (${effectiveBType})`
+            );
+
+            const candidateBranches = Array.isArray(storeSettings.branches)
+              ? storeSettings.branches
+                  .filter((b: any) => b && typeof b === "object" && b.id && (!b.tenantId || String(b.tenantId).trim() === resolvedTenantId))
+                  .map((b: any) => ({ ...b, tenantId: resolvedTenantId }))
+              : [];
+
+            matches.push({
+              tenantId: resolvedTenantId,
+              businessType: effectiveBType,
+              businessName: bizName,
+              ownerName: String(u.name || u.username || "Owner"),
+              username: String(u.username || ""),
+              safeUser,
+              branches: candidateBranches,
+              activeBranchId: String(storeSettings.activeBranchId || candidateBranches[0]?.id || "branch_main"),
+              storeAddress: String(storeSettings.storeAddress || u.address || ""),
+            });
+          }
+        } catch {
+          // Ignore unreadable partitions
+        }
+      }
+
+      if (matches.length === 0) {
+        return res.status(404).json({
+          success: false,
+          code: "NO_BUSINESS_FOR_GOOGLE_EMAIL",
+          email: verified.email,
+          name: verified.name,
+          error: `Hakuna akaunti ya mmiliki wa biashara iliyosajiliwa na email "${verified.email}". Hakikisha umetumia Gmail uliyojisajilia au sajili biashara mpya kwanza.`,
+        });
+      }
+
+      // Deduplicate leaked "default" ghost copies when a real ten_* business exists
+      let effectiveMatches = matches;
+      const realTenantMatches = matches.filter((m) => m.tenantId !== DEFAULT_TENANT_ID);
+      if (realTenantMatches.length > 0 && matches.some((m) => m.tenantId === DEFAULT_TENANT_ID)) {
+        effectiveMatches = matches.filter((m) => {
+          if (m.tenantId !== DEFAULT_TENANT_ID) return true;
+          const isGhostOfRealTenant = realTenantMatches.some((rt) => {
+            const sameUserId = Boolean(m.safeUser?.id && rt.safeUser?.id && String(m.safeUser.id) === String(rt.safeUser.id));
+            const sameBizAndOwner =
+              m.businessName.trim().toLowerCase() === rt.businessName.trim().toLowerCase() &&
+              m.ownerName.trim().toLowerCase() === rt.ownerName.trim().toLowerCase();
+            return sameUserId || sameBizAndOwner;
+          });
+          return !isGhostOfRealTenant;
+        });
+      }
+
+      if (effectiveMatches.length > 1 && !requestedTenant) {
+        return res.json({
+          success: false,
+          requireTenantSelection: true,
+          tenantMatches: effectiveMatches.map((m) => ({
+            tenantId: m.tenantId,
+            businessType: m.businessType,
+            businessName: m.businessName,
+            ownerName: m.ownerName,
+            username: m.username,
+          })),
+        });
+      }
+
+      const chosen = effectiveMatches[0];
+      const token = issueSessionToken(chosen.safeUser, chosen.tenantId);
+      setSessionCookie(req, res, token);
+      return res.json({
+        success: true,
+        user: chosen.safeUser,
+        businessType: chosen.businessType,
+        tenantId: chosen.tenantId,
+        token,
+        ...(Array.isArray(chosen.branches) && chosen.branches.length > 0 ? { branches: chosen.branches } : {}),
+        ...(chosen.activeBranchId ? { activeBranchId: chosen.activeBranchId } : {}),
+        ...(chosen.storeAddress ? { storeAddress: chosen.storeAddress } : {}),
+      });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || "Google login failed." });
     }
   });
 
@@ -7040,6 +10807,44 @@ async function startServer() {
     });
   });
 
+  // Silent client runtime error beacon (rate-limited, server-side diagnostics only)
+  const clientErrorTimestamps: number[] = [];
+  app.post("/api/client-error", (req, res) => {
+    try {
+      const now = Date.now();
+      while (clientErrorTimestamps.length > 0 && now - clientErrorTimestamps[0] > 60_000) {
+        clientErrorTimestamps.shift();
+      }
+      if (clientErrorTimestamps.length >= 30) {
+        return res.status(204).end();
+      }
+      clientErrorTimestamps.push(now);
+
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const entry = {
+        at: new Date().toISOString(),
+        type: String(body.type || "error").slice(0, 40),
+        message: String(body.message || "Unknown client error").slice(0, 500),
+        stack: String(body.stack || "").slice(0, 1500),
+        url: String(body.url || "").slice(0, 300),
+        ua: String(req.headers["user-agent"] || "").slice(0, 220),
+      };
+      console.error("[ClientError]", entry.type, entry.message, "|", entry.url);
+      try {
+        const logFile = "/tmp/nexus_client_errors.json";
+        let existing: any[] = [];
+        if (fs.existsSync(logFile)) {
+          const parsed = JSON.parse(fs.readFileSync(logFile, "utf8"));
+          if (Array.isArray(parsed)) existing = parsed;
+        }
+        existing.push(entry);
+        if (existing.length > 50) existing = existing.slice(-50);
+        fs.writeFileSync(logFile, JSON.stringify(existing, null, 2));
+      } catch {}
+    } catch {}
+    return res.status(204).end();
+  });
+
   // Ensure unmapped /api/* routes and API middleware errors always return JSON (never HTML <!DOCTYPE>)
   app.use("/api", (_req, res) => {
     res.status(404).json({ error: "API endpoint not found" });
@@ -7058,8 +10863,37 @@ async function startServer() {
 
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {
+    // In dev/preview mode, serve a self-unregistering cleanup worker on /sw.js and /dev-sw.js
+    // so any browser with a previously cached Service Worker immediately clears caches and stops intercepting dev assets.
+    const devSwKillSwitch = [
+      "self.addEventListener('install', function() { self.skipWaiting(); });",
+      "self.addEventListener('activate', function(event) {",
+      "  event.waitUntil((async function() {",
+      "    try {",
+      "      var keys = await caches.keys();",
+      "      await Promise.all(keys.map(function(k) { return caches.delete(k); }));",
+      "    } catch (e) {}",
+      "    try { await self.registration.unregister(); } catch (e) {}",
+      "    try {",
+      "      var clientsList = await self.clients.matchAll({ type: 'window' });",
+      "      clientsList.forEach(function(client) { client.navigate(client.url); });",
+      "    } catch (e) {}",
+      "  })());",
+      "});",
+    ].join("\n");
+
+    app.get(["/sw.js", "/dev-sw.js"], (_req, res) => {
+      res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+      res.send(devSwKillSwitch);
+    });
+
+    const disableHmr = process.env.DISABLE_HMR === "true" || Boolean(process.env.K_SERVICE);
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: disableHmr ? false : undefined,
+      },
       appType: "spa",
     });
     app.use(vite.middlewares);
@@ -7205,6 +11039,11 @@ async function startServer() {
         console.warn("[HTTPS] Could not start secondary HTTPS listener on port 3443:", sslErr.message);
       }
     }
+
+    // Automatically purge any previously leaked ten_* user copies from default partitions on startup
+    setTimeout(() => {
+      void cleanupLeakedTenantUsersFromDefault().catch(() => {});
+    }, 2500).unref();
   }
 
   let shuttingDown = false;

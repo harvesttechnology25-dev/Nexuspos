@@ -3,13 +3,14 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useStore } from '../context/StoreContext';
 import { useDebounce, processImageFileUpload } from '../utils/lazyWithRetry';
 import { Product } from '../types';
-import { Search, Plus, Edit, Trash2, ChevronDown, Package, ScanBarcode, X, Printer, Image as ImageIcon, AlertTriangle, Calendar, Truck, MapPin, Phone, AlertCircle, Filter, DollarSign, Scale, FileText, FileSpreadsheet, List, ChevronLeft, ChevronRight, TrendingUp, Check, CheckCircle2, Zap, Sparkles, Camera, Download, Upload, UtensilsCrossed, CupSoda, ChefHat } from 'lucide-react';
+import { Search, Plus, Edit, Trash2, ChevronDown, Package, ScanBarcode, X, Printer, Image as ImageIcon, AlertTriangle, Calendar, Truck, MapPin, Phone, AlertCircle, Filter, DollarSign, Scale, FileText, FileSpreadsheet, List, ChevronLeft, ChevronRight, TrendingUp, Check, CheckCircle2, Zap, Sparkles, Camera, Download, Upload, UtensilsCrossed, CupSoda, ChefHat, ArrowRightLeft } from 'lucide-react';
 import JsBarcode from 'jsbarcode';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { cleanBarcode, isBarcodeMatch, findProductByBarcode, playBarcodeBeep } from '../services/barcodeUtils';
 import { CameraBarcodeScannerModal } from '../components/CameraBarcodeScannerModal';
+import { BranchTransferModal } from '../components/BranchTransferModal';
 import {
   downloadProductTemplateXlsx,
   parseProductTemplateFile,
@@ -18,7 +19,7 @@ import {
 } from '../services/productTemplateService';
 
 const Inventory: React.FC = () => {
-  const { products, categories, units, addProduct, addProductsBulk, updateProduct, deleteProduct, formatPrice, addCategory, addUnit, settings, t, suppliers: knownSuppliers, stockAdjustments } = useStore();
+  const { products, categories, units, addProduct, addProductsBulk, updateProduct, deleteProduct, formatPrice, addCategory, addUnit, settings, t, suppliers: knownSuppliers, stockAdjustments, branches, activeBranchId } = useStore();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedProductId, setSelectedProductId] = useState<string>('all');
   const [selectedCategory, setSelectedCategory] = useState('all');
@@ -54,6 +55,8 @@ const Inventory: React.FC = () => {
   const [currentHistoryPage, setCurrentHistoryPage] = useState(1);
   
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
+  const [transferInitialProduct, setTransferInitialProduct] = useState<Product | null>(null);
   const [showRestaurantAdvanced, setShowRestaurantAdvanced] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [barcodeNotice, setBarcodeNotice] = useState<{
@@ -1457,6 +1460,19 @@ const Inventory: React.FC = () => {
                 <Camera className="w-4 h-4" />
                 <span>{isSw ? 'Scan Kamera' : 'Camera Scan'}</span>
             </button>
+            {branches.length >= 2 && (
+                <button
+                    onClick={() => {
+                        setTransferInitialProduct(null);
+                        setIsTransferModalOpen(true);
+                    }}
+                    className="ios-btn bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2.5 rounded-full font-semibold flex items-center space-x-2 shadow-lg shadow-indigo-500/20"
+                    title={isSw ? 'Hamisha bidhaa kwenda tawi jingine' : 'Transfer items to another branch'}
+                >
+                    <ArrowRightLeft className="w-4 h-4" />
+                    <span>{isSw ? 'Hamisha Tawi' : 'Transfer Branch'}</span>
+                </button>
+            )}
             <button 
                 onClick={openBulkModal}
                 className="ios-btn bg-slate-800 hover:bg-slate-700 text-white px-5 py-2.5 rounded-full font-semibold flex items-center space-x-2 shadow-lg shadow-slate-800/20"
@@ -2335,7 +2351,19 @@ const Inventory: React.FC = () => {
                                   ) : <span className="text-gray-400">-</span>}
                               </td>
                               <td className="px-3 sm:px-4 xl:px-6 py-2.5 sm:py-3.5 text-right pr-4 sm:pr-6 xl:pr-8 no-print">
-                                  <div className="flex items-center justify-end space-x-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                                  <div className="flex items-center justify-end space-x-1.5 sm:space-x-2 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                                      {branches.length >= 2 && (product.trackStock === false || product.stock > 0) && (
+                                          <button
+                                              onClick={() => {
+                                                  setTransferInitialProduct(product);
+                                                  setIsTransferModalOpen(true);
+                                              }}
+                                              className="p-2 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 rounded-full transition-colors"
+                                              title={isSw ? 'Hamisha kwenda tawi jingine' : 'Transfer to another branch'}
+                                          >
+                                              <ArrowRightLeft className="w-4 h-4" />
+                                          </button>
+                                      )}
                                       <button onClick={() => { setBarcodeProduct(product); setBarcodeFormat('CODE128'); }} className="p-2 hover:bg-gray-100 dark:hover:bg-slate-700 text-gray-600 dark:text-gray-300 rounded-full transition-colors" title="View Barcode"><ScanBarcode className="w-4 h-4" /></button>
                                       <button onClick={() => {
                                           if (product.isService) {
@@ -2551,7 +2579,7 @@ const Inventory: React.FC = () => {
                       <button onClick={() => setIsModalOpen(false)} className="w-8 h-8 flex items-center justify-center bg-white dark:bg-slate-800 rounded-full text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white shadow-sm"><X className="w-5 h-5"/></button>
                   </div>
                   
-                  <form onSubmit={handleSave} className="p-8 overflow-y-auto space-y-8">
+                  <form onSubmit={handleSave} className="p-4 sm:p-8 overflow-y-auto space-y-8">
                       <div className="flex flex-col md:flex-row gap-8">
                           {/* Image Upload Column */}
                           <div className="flex flex-col items-center space-y-4">
@@ -2585,7 +2613,7 @@ const Inventory: React.FC = () => {
                           </div>
 
                           {/* Inputs Column */}
-                          <div className="flex-1 space-y-6">
+                          <div className="flex-1 min-w-0 space-y-6">
                               {/* Restaurant Food vs Drink Selector */}
                               {isRestaurant && (
                                   <div className="p-4 rounded-2xl bg-gray-50 dark:bg-slate-800/70 border border-gray-200/80 dark:border-slate-700 space-y-2.5">
@@ -2699,7 +2727,7 @@ const Inventory: React.FC = () => {
                                       : t('Basic Information')}
                                   </h3>
                                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                      <div className="col-span-2">
+                                      <div className="col-span-1 md:col-span-2">
                                           <label className="block text-xs font-bold text-gray-500 dark:text-gray-400 uppercase mb-2">
                                               {settings.businessType === 'PHARMACY'
                                                   ? (isSw ? 'Medicine Name / Business Name (Jina la Dawa / Biashara)' : 'Medicine Name / Business Name')
@@ -2730,7 +2758,7 @@ const Inventory: React.FC = () => {
 
                                       {settings.businessType === 'PHARMACY' && (
                                           <>
-                                              <div className="col-span-2">
+                                              <div className="col-span-1 md:col-span-2">
                                                   <label className="block text-xs font-bold text-emerald-700 dark:text-emerald-400 uppercase mb-2">
                                                       {isSw ? 'Generic Name (Jina la Generic - Hiari)' : 'Generic Name (Optional)'}
                                                   </label>
@@ -2743,7 +2771,7 @@ const Inventory: React.FC = () => {
                                                   />
                                               </div>
 
-                                              <div className="col-span-2 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 space-y-2.5">
+                                              <div className="col-span-1 md:col-span-2 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 space-y-2.5">
                                                   <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
                                                       <label className="text-xs font-bold text-gray-700 dark:text-gray-200 uppercase">
                                                           {isSw ? 'Mwonekano Kwenye POS Terminal' : 'POS Terminal Display Option'}
@@ -2825,18 +2853,18 @@ const Inventory: React.FC = () => {
                                           </>
                                       )}
                                       
-                                      <div>
+                                      <div className="min-w-0">
                                           <label className="block text-xs font-bold text-gray-500 dark:text-gray-400 uppercase mb-2">
                                               {isRestaurant
                                                 ? (isSw ? 'Kodi ya Menyu / Barcode (Hiari)' : 'Menu Code / Barcode')
                                                 : (isSw ? 'Barcode ya Kiwandani / SKU' : 'Factory Barcode / SKU')}
                                           </label>
-                                          <div className="flex space-x-2">
+                                          <div className="flex items-stretch gap-2">
                                               <input 
                                                   ref={skuInputRef}
                                                   type="text" 
                                                   required={!isRestaurant}
-                                                  className="w-full px-4 py-3 bg-gray-50 dark:bg-slate-800 border-none rounded-xl focus:ring-2 focus:ring-[#007AFF] outline-none font-mono text-gray-900 dark:text-white" 
+                                                  className="min-w-0 flex-1 px-4 py-3 bg-gray-50 dark:bg-slate-800 border-none rounded-xl focus:ring-2 focus:ring-[#007AFF] outline-none font-mono text-gray-900 dark:text-white" 
                                                   value={formData.sku || ''} 
                                                   onChange={e => handleBarcodeScanInModal(e.target.value)} 
                                                   onKeyDown={e => {
@@ -2860,7 +2888,7 @@ const Inventory: React.FC = () => {
                                                        setCameraScanContext('MODAL_SKU');
                                                        setIsCameraScannerOpen(true);
                                                    }}
-                                                   className="px-3.5 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-700 rounded-xl text-emerald-700 dark:text-emerald-300 flex items-center space-x-1 transition-all"
+                                                   className="shrink-0 min-w-[44px] min-h-[44px] px-3.5 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-700 rounded-xl text-emerald-700 dark:text-emerald-300 flex items-center justify-center space-x-1 transition-all touch-manipulation cursor-pointer"
                                                    title={isSw ? "Scan barcode ya bidhaa kwa kamera ya simu" : "Scan product barcode with phone camera"}
                                                >
                                                    <Camera className="w-4 h-4" />
@@ -2869,8 +2897,9 @@ const Inventory: React.FC = () => {
                                                <button 
                                                   type="button"
                                                   onClick={() => { const prefix = isRestaurant ? (isRestaurantDrink ? 'DRK-' : 'FD-') : 'SKU-'; const gen = prefix + Math.random().toString(36).substr(2, 6).toUpperCase(); handleBarcodeScanInModal(gen, true); }} 
-                                                  className="px-3 bg-gray-100 dark:bg-slate-700 hover:bg-gray-200 dark:hover:bg-slate-600 rounded-xl text-gray-600 dark:text-gray-300"
+                                                  className="shrink-0 min-w-[44px] min-h-[44px] px-3.5 bg-gray-100 dark:bg-slate-700 hover:bg-gray-200 dark:hover:bg-slate-600 active:scale-95 rounded-xl text-gray-600 dark:text-gray-300 flex items-center justify-center transition-all touch-manipulation cursor-pointer relative z-10"
                                                   title={isSw ? "Tengeneza Barcode Mpya" : "Generate Barcode"}
+                                                  aria-label={isSw ? "Tengeneza Barcode Mpya" : "Generate Barcode"}
                                               >
                                                   <ScanBarcode className="w-5 h-5" />
                                               </button>
@@ -2895,14 +2924,14 @@ const Inventory: React.FC = () => {
                                           )}
                                       </div>
 
-                                      <div>
+                                      <div className="min-w-0">
                                           <label className="block text-xs font-bold text-gray-500 dark:text-gray-400 uppercase mb-2">
                                             {isRestaurant ? (isSw ? 'Kundi la Menyu' : 'Menu Category') : t('Category')}
                                           </label>
-                                          <div className="flex space-x-2">
+                                          <div className="flex items-stretch gap-2">
                                               {!isAddingCategory ? (
                                                   <select 
-                                                    className="w-full px-4 py-3 bg-gray-50 dark:bg-slate-800 border-none rounded-xl focus:ring-2 focus:ring-[#007AFF] outline-none appearance-none text-gray-900 dark:text-white" 
+                                                    className="min-w-0 flex-1 px-4 py-3 bg-gray-50 dark:bg-slate-800 border-none rounded-xl focus:ring-2 focus:ring-[#007AFF] outline-none appearance-none text-gray-900 dark:text-white" 
                                                     value={formData.categoryId || ''} 
                                                     onChange={e => setFormData({...formData, categoryId: e.target.value})}
                                                   >
@@ -2911,7 +2940,7 @@ const Inventory: React.FC = () => {
                                               ) : (
                                                   <input 
                                                     type="text" 
-                                                    className="w-full px-4 py-3 bg-white dark:bg-slate-800 border-2 border-blue-100 dark:border-blue-900 rounded-xl focus:ring-2 focus:ring-[#007AFF] outline-none text-blue-700 dark:text-blue-300" 
+                                                    className="min-w-0 flex-1 px-4 py-3 bg-white dark:bg-slate-800 border-2 border-blue-100 dark:border-blue-900 rounded-xl focus:ring-2 focus:ring-[#007AFF] outline-none text-blue-700 dark:text-blue-300" 
                                                     placeholder={isRestaurant ? (isSw ? 'Mfano: Vyakula vya Asili / Vinywaji Baridi' : 'e.g. Main Dishes / Cold Drinks') : "Enter new category name"} 
                                                     value={newCategoryName} 
                                                     onChange={e => setNewCategoryName(e.target.value)} 
@@ -2921,7 +2950,7 @@ const Inventory: React.FC = () => {
                                               <button 
                                                 type="button" 
                                                 onClick={() => setIsAddingCategory(!isAddingCategory)} 
-                                                className={`px-3 rounded-xl transition-colors flex items-center justify-center ${isAddingCategory ? 'bg-red-100 text-red-500 hover:bg-red-200' : 'bg-blue-100 text-blue-600 hover:bg-blue-200'}`}
+                                                className={`shrink-0 min-w-[44px] min-h-[44px] px-3.5 rounded-xl transition-colors flex items-center justify-center touch-manipulation cursor-pointer ${isAddingCategory ? 'bg-red-100 text-red-500 hover:bg-red-200' : 'bg-blue-100 text-blue-600 hover:bg-blue-200'}`}
                                                 title={isAddingCategory ? 'Cancel' : 'Add Category'}
                                               >
                                                   {isAddingCategory ? <X className="w-5 h-5"/> : <Plus className="w-5 h-5"/>}
@@ -4583,6 +4612,17 @@ const Inventory: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Cross-Branch Item Transfer Modal */}
+      <BranchTransferModal
+        isOpen={isTransferModalOpen}
+        onClose={() => {
+          setIsTransferModalOpen(false);
+          setTransferInitialProduct(null);
+        }}
+        initialFromBranchId={activeBranchId}
+        initialProduct={transferInitialProduct}
+      />
     </div>
   );
 };

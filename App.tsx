@@ -9,7 +9,7 @@ import { AttendanceRecord, SubscriptionPlan } from './types';
 import LowStockPopup from './components/LowStockPopup';
 import LicenseGate from './components/LicenseGate';
 import ErrorBoundary from './components/ErrorBoundary';
-import { Menu } from 'lucide-react';
+import { Menu, MapPin, ChevronDown, Check, Plus, LogOut } from 'lucide-react';
 import { Header } from './components/Header';
 import { HeaderAnnouncementMarquee } from './components/HeaderAnnouncementMarquee';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -45,11 +45,13 @@ const Branches = lazyWithRetry(() => import('./pages/Branches'), 'branches');
 import { NexusLanding } from './pages/NexusLanding';
 import { BranchModal } from './components/BranchModal';
 import { SubscriptionPaymentModal } from './components/SubscriptionPaymentModal';
+import { GoogleDriveAutoBackupRunner } from './components/GoogleDriveAutoBackupRunner';
 
 const AppContent: React.FC = () => {
   const { 
     user, logout, settings, showAlert, isLoading, attendanceRecords, addAttendanceRecord,
-    isBranchModalOpen, closeBranchModal,
+    accessibleBranches, isBranchRestricted, activeBranch, activeBranchId, setActiveBranch,
+    isBranchModalOpen, openBranchModal, closeBranchModal,
     isSubscriptionModalOpen, openSubscriptionModal, closeSubscriptionModal
   } = useStore();
   const [pendingSubscriptionPlan, setPendingSubscriptionPlan] = useState<SubscriptionPlan | undefined>(undefined);
@@ -87,7 +89,24 @@ const AppContent: React.FC = () => {
   const [loginInitialMode, setLoginInitialMode] = useState<'LOGIN' | 'REGISTER'>('LOGIN');
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isMobileOpen, setIsMobileOpen] = useState(false);
+  const [isMobileBranchDropdownOpen, setIsMobileBranchDropdownOpen] = useState(false);
+  const mobileBranchDropdownRef = useRef<HTMLDivElement>(null);
   const [dismissedSignIn, setDismissedSignIn] = useState(false);
+
+  useEffect(() => {
+    if (!isMobileBranchDropdownOpen) return;
+    const handleOutside = (event: MouseEvent | TouchEvent) => {
+      if (mobileBranchDropdownRef.current && !mobileBranchDropdownRef.current.contains(event.target as Node)) {
+        setIsMobileBranchDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+    };
+  }, [isMobileBranchDropdownOpen]);
 
   // Dynamic Screen Scaling & Auto-Fit Engine (Calibrated to 15.6" Reference Screen)
   useEffect(() => {
@@ -295,9 +314,12 @@ const AppContent: React.FC = () => {
     }
   }, [settings?.darkMode]);
 
+  const userPermissions = Array.isArray(user?.permissions) ? user.permissions : [];
+  const safeUserDisplayName = (user?.name || user?.username || 'User').trim() || 'User';
+
   useEffect(() => {
       if (!settings?.enableMainMenu && activePage === 'home') {
-          setActivePage(user?.permissions.includes('view_dashboard') ? 'dashboard' : 'pos');
+          setActivePage(userPermissions.includes('view_dashboard') ? 'dashboard' : 'pos');
       }
   }, [settings?.enableMainMenu, activePage, user]);
 
@@ -309,7 +331,7 @@ const AppContent: React.FC = () => {
       if (isVendorAccount) {
         setActivePage('vendor');
       } else {
-        setActivePage(settings?.enableMainMenu ? 'home' : (user.permissions.includes('process_sale') ? 'pos' : 'dashboard'));
+        setActivePage(settings?.enableMainMenu ? 'home' : (userPermissions.includes('process_sale') ? 'pos' : 'dashboard'));
       }
     }
   }, [effectiveBusinessType, isVendorAccount, activePage, user, settings?.enableMainMenu]);
@@ -395,31 +417,31 @@ const AppContent: React.FC = () => {
     switch (activePage) {
       case 'landing': return <NexusLanding onGoToPOS={() => setActivePage('pos')} isUserLoggedIn={true} />;
       case 'home': return <MainMenu setActivePage={setActivePage} />;
-      case 'dashboard': return user.permissions.includes('view_dashboard') ? <Dashboard /> : defaultFallback;
-      case 'performance': return user.permissions.includes('view_performance') ? <Performance /> : defaultFallback;
-      case 'profit': return user.permissions.includes('view_profit') ? <Profit /> : defaultFallback;
-      case 'inventory': return user.permissions.includes('manage_inventory') ? <Inventory /> : defaultFallback;
-      case 'batches': return user.permissions.includes('manage_batches') ? <BatchControl /> : defaultFallback;
-      case 'stock-lifecycle': return user.permissions.includes('view_stock_lifecycle') ? <InventoryLifecycle /> : defaultFallback;
-      case 'stock-adjustment': return user.permissions.includes('manage_stock_adjustment') ? <StockAdjustmentPage /> : defaultFallback;
-      case 'suppliers': return user.permissions.includes('manage_suppliers') ? <Suppliers /> : defaultFallback;
-      case 'purchase-orders': return user.permissions.includes('manage_purchase_orders') ? <PurchaseOrders /> : defaultFallback;
-      case 'returns': return user.permissions.includes('manage_returns') ? <Returns /> : defaultFallback;
-      case 'return-purchase-orders': return user.permissions.includes('manage_return_purchase_orders') ? <ReturnPurchaseOrders /> : defaultFallback;
-      case 'expenses': return user.permissions.includes('manage_expenses') ? <Expenses /> : defaultFallback;
-      case 'kitchen': return user.permissions.includes('manage_kitchen') ? <Kitchen /> : defaultFallback;
-      case 'pending-bills': return (user.permissions.includes('process_sale') || user.permissions.includes('view_reports')) ? <PendingBills /> : defaultFallback;
-      case 'debts': return user.permissions.includes('view_reports') ? <Debts /> : defaultFallback;
-      case 'pos': return user.permissions.includes('process_sale') ? <POS /> : defaultFallback;
-      case 'sales': return user.permissions.includes('view_reports') ? <Sales /> : defaultFallback;
-      case 'email-reports': return user.permissions.includes('view_reports') ? <EmailReports /> : defaultFallback;
-      case 'customers': return user.permissions.includes('manage_customers') ? <Customers /> : defaultFallback;
-      case 'logs': return user.permissions.includes('view_logs') ? <ActivityLogs /> : defaultFallback;
-      case 'users': return user.permissions.includes('manage_users') ? <UserManagement /> : defaultFallback;
-      case 'payroll': return (user.permissions.includes('manage_payroll') || user.permissions.includes('manage_users')) ? <Payroll /> : defaultFallback;
-      case 'attendance': return (user.permissions.includes('manage_attendance') || user.permissions.includes('manage_users') || user.permissions.includes('view_reports')) ? <Attendance /> : defaultFallback;
-      case 'branches': return user.permissions.includes('manage_settings') ? <Branches /> : defaultFallback;
-      case 'settings': return user.permissions.includes('manage_settings') ? <SettingsPage /> : defaultFallback;
+      case 'dashboard': return userPermissions.includes('view_dashboard') ? <Dashboard onOpenSettings={() => setActivePage('settings')} /> : defaultFallback;
+      case 'performance': return userPermissions.includes('view_performance') ? <Performance /> : defaultFallback;
+      case 'profit': return userPermissions.includes('view_profit') ? <Profit /> : defaultFallback;
+      case 'inventory': return userPermissions.includes('manage_inventory') ? <Inventory /> : defaultFallback;
+      case 'batches': return userPermissions.includes('manage_batches') ? <BatchControl /> : defaultFallback;
+      case 'stock-lifecycle': return userPermissions.includes('view_stock_lifecycle') ? <InventoryLifecycle /> : defaultFallback;
+      case 'stock-adjustment': return userPermissions.includes('manage_stock_adjustment') ? <StockAdjustmentPage /> : defaultFallback;
+      case 'suppliers': return userPermissions.includes('manage_suppliers') ? <Suppliers /> : defaultFallback;
+      case 'purchase-orders': return userPermissions.includes('manage_purchase_orders') ? <PurchaseOrders /> : defaultFallback;
+      case 'returns': return userPermissions.includes('manage_returns') ? <Returns /> : defaultFallback;
+      case 'return-purchase-orders': return userPermissions.includes('manage_return_purchase_orders') ? <ReturnPurchaseOrders /> : defaultFallback;
+      case 'expenses': return userPermissions.includes('manage_expenses') ? <Expenses /> : defaultFallback;
+      case 'kitchen': return userPermissions.includes('manage_kitchen') ? <Kitchen /> : defaultFallback;
+      case 'pending-bills': return (userPermissions.includes('process_sale') || userPermissions.includes('view_reports')) ? <PendingBills /> : defaultFallback;
+      case 'debts': return userPermissions.includes('view_reports') ? <Debts /> : defaultFallback;
+      case 'pos': return userPermissions.includes('process_sale') ? <POS /> : defaultFallback;
+      case 'sales': return userPermissions.includes('view_reports') ? <Sales /> : defaultFallback;
+      case 'email-reports': return userPermissions.includes('view_reports') ? <EmailReports /> : defaultFallback;
+      case 'customers': return userPermissions.includes('manage_customers') ? <Customers /> : defaultFallback;
+      case 'logs': return userPermissions.includes('view_logs') ? <ActivityLogs /> : defaultFallback;
+      case 'users': return userPermissions.includes('manage_users') ? <UserManagement /> : defaultFallback;
+      case 'payroll': return (userPermissions.includes('manage_payroll') || userPermissions.includes('manage_users')) ? <Payroll /> : defaultFallback;
+      case 'attendance': return (userPermissions.includes('manage_attendance') || userPermissions.includes('manage_users') || userPermissions.includes('view_reports')) ? <Attendance /> : defaultFallback;
+      case 'branches': return userPermissions.includes('manage_settings') ? <Branches /> : defaultFallback;
+      case 'settings': return userPermissions.includes('manage_settings') ? <SettingsPage /> : defaultFallback;
       case 'vendor': return (user.role === 'VENDOR' || user.username === 'vendor') ? <VendorPortal /> : defaultFallback;
       default:
         return defaultFallback;
@@ -430,29 +452,146 @@ const AppContent: React.FC = () => {
     <LicenseGate>
       <div className="min-h-screen bg-[#F5F5F7] dark:bg-slate-950 transition-colors duration-300 relative">
         <LowStockPopup />
-        <div className="lg:hidden fixed top-0 left-0 right-0 h-16 bg-[#0F172A] dark:bg-black z-40 flex items-center px-4 justify-between shadow-md">
-            <div className="flex items-center space-x-3">
-                <button onClick={() => setIsMobileOpen(true)} className="text-white p-1 hover:bg-white/10 rounded-lg transition-colors"><Menu className="w-6 h-6" /></button>
-                <span className="text-white font-bold text-lg tracking-tight">
-                  {isVendorAccount ? 'NEXUS POS' : (user?.businessName || settings.storeName || 'Nexus POS')}
+        <div className="lg:hidden fixed top-0 left-0 right-0 h-16 bg-[#0F172A] dark:bg-black z-40 flex items-center px-2.5 sm:px-4 justify-between gap-2 shadow-md">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+                <button
+                  onClick={() => {
+                    setIsMobileBranchDropdownOpen(false);
+                    setIsMobileOpen(true);
+                  }}
+                  className="text-white p-1.5 hover:bg-white/10 rounded-lg transition-colors shrink-0"
+                  aria-label="Open menu"
+                >
+                  <Menu className="w-6 h-6" />
+                </button>
+                <span className="text-white font-bold text-sm sm:text-base tracking-tight truncate">
+                  {isVendorAccount ? 'NEXUS POS' : (user?.businessName || settings?.storeName || 'Nexus POS')}
                 </span>
             </div>
-            <div className="flex items-center space-x-2">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                {/* Mobile Branch Switcher Pill & Dropdown */}
+                {!isVendorAccount && (
+                  <div className="relative" ref={mobileBranchDropdownRef}>
+                    {(() => {
+                      const isSw = settings?.language === 'sw';
+                      const displayBranchName = !activeBranch?.name
+                        ? (isSw ? 'Tawi Kuu' : 'Main Branch')
+                        : (!isSw && activeBranch.name === 'Tawi Kuu (Headquarters)' ? 'Main Branch' : activeBranch.name);
+                      return isBranchRestricted && accessibleBranches.length <= 1 ? (
+                        <div
+                          className="flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-full text-[11px] font-bold border border-teal-400/40 bg-teal-500/20 text-teal-200"
+                          title={isSw ? 'Tawi ulilopangiwa kufanyia kazi' : 'Your assigned working branch'}
+                        >
+                          <MapPin className="w-3 h-3 text-teal-300 shrink-0" />
+                          <span className="max-w-[76px] sm:max-w-[130px] truncate">{displayBranchName}</span>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setIsMobileBranchDropdownOpen(prev => !prev)}
+                            className="flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-full text-[11px] font-bold border border-teal-400/40 bg-teal-500/20 hover:bg-teal-500/30 text-teal-100 transition-colors"
+                            title={isSw ? 'Badilisha au simamia matawi ya biashara' : 'Switch or manage business branches'}
+                          >
+                            <MapPin className="w-3 h-3 text-teal-300 shrink-0" />
+                            <span className="max-w-[76px] sm:max-w-[130px] truncate">{displayBranchName}</span>
+                            <ChevronDown className={`w-3 h-3 text-teal-300 shrink-0 transition-transform ${isMobileBranchDropdownOpen ? 'rotate-180' : ''}`} />
+                          </button>
+
+                          {isMobileBranchDropdownOpen && (
+                            <div className="fixed right-3 left-3 sm:left-auto sm:w-72 top-[68px] bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-gray-200 dark:border-slate-800 p-2 z-50 animate-in fade-in zoom-in-95 font-sans">
+                              <div className="px-3 py-2 border-b border-gray-100 dark:border-slate-800">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 block">
+                                  {isSw ? 'Matawi ya Biashara' : 'Business Branches'}
+                                </span>
+                                <span className="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                                  {isSw ? 'Chagua tawi linalotumika sasa:' : 'Select active branch:'}
+                                </span>
+                              </div>
+                              <div className="max-h-60 overflow-y-auto py-1 space-y-1">
+                                {accessibleBranches.map((b) => {
+                                  const isCurrent = b.id === activeBranchId;
+                                  const itemBranchName = !isSw && b.name === 'Tawi Kuu (Headquarters)' ? 'Main Branch (Headquarters)' : b.name;
+                                  return (
+                                    <button
+                                      key={b.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setActiveBranch(b.id);
+                                        setIsMobileBranchDropdownOpen(false);
+                                      }}
+                                      className={`w-full text-left px-3 py-2.5 rounded-xl text-xs flex items-center justify-between transition-all ${
+                                        isCurrent
+                                          ? 'bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 font-bold border border-teal-200/60 dark:border-teal-800/60'
+                                          : 'hover:bg-gray-50 dark:hover:bg-slate-800 text-gray-700 dark:text-gray-300'
+                                      }`}
+                                    >
+                                      <div className="min-w-0 pr-2">
+                                        <div className="flex items-center gap-1.5">
+                                          <span className="truncate">{itemBranchName}</span>
+                                          {b.isMain && (
+                                            <span className="text-[9px] bg-amber-500/20 text-amber-600 dark:text-amber-400 px-1.5 py-0.5 rounded font-bold shrink-0">
+                                              HQ
+                                            </span>
+                                          )}
+                                        </div>
+                                        <span className="text-[10px] text-gray-400 block truncate">{b.address || b.code}</span>
+                                      </div>
+                                      {isCurrent && <Check className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              {!isBranchRestricted && (user?.role === 'ADMIN' || user?.permissions?.includes('manage_settings')) && (
+                                <div className="pt-2 border-t border-gray-100 dark:border-slate-800">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setIsMobileBranchDropdownOpen(false);
+                                      openBranchModal();
+                                    }}
+                                    className="w-full py-2.5 px-3 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-xs"
+                                  >
+                                    <Plus className="w-3.5 h-3.5" />
+                                    <span>{isSw ? 'Tengeneza Tawi Jipya' : 'Create New Branch'}</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </div>
+                )}
                 <PWAInstallButton language={settings?.language || 'sw'} variant="mobile-header" />
                 <button
                     onClick={() => {
                       setViewMode('LANDING');
                       try { sessionStorage.setItem('nexus_view_mode', 'LANDING'); } catch {}
                     }}
-                    className="text-xs bg-blue-600/80 hover:bg-blue-600 text-white font-bold px-2.5 py-1 rounded-lg transition-colors"
+                    className="text-[11px] sm:text-xs bg-blue-600/80 hover:bg-blue-600 text-white font-bold px-2 sm:px-2.5 py-1 rounded-lg transition-colors shrink-0"
                 >
                     {settings?.language === 'sw' ? 'Tovuti' : 'Home'}
                 </button>
                 {user.profileImage ? (
-                    <img src={user.profileImage} alt={user.name} className="w-8 h-8 rounded-full object-cover border border-blue-500 shadow-sm" />
+                    <img src={user.profileImage} alt={safeUserDisplayName} className="w-8 h-8 rounded-full object-cover border border-blue-500 shadow-sm shrink-0" />
                 ) : (
-                    <div className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center text-white font-bold text-xs shadow-sm">{user.name.charAt(0).toUpperCase()}</div>
+                    <div className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center text-white font-bold text-xs shadow-sm shrink-0">{safeUserDisplayName.charAt(0).toUpperCase()}</div>
                 )}
+                <button
+                    type="button"
+                    onClick={() => {
+                      setIsMobileBranchDropdownOpen(false);
+                      logout();
+                    }}
+                    className="flex items-center gap-1 bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 border border-rose-400/40 px-2 py-1.5 rounded-lg text-[11px] font-bold transition-colors shrink-0"
+                    title={settings?.language === 'sw' ? 'Ondoka (Logout)' : 'Logout'}
+                    aria-label={settings?.language === 'sw' ? 'Ondoka' : 'Logout'}
+                >
+                    <LogOut className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline">{settings?.language === 'sw' ? 'Ondoka' : 'Logout'}</span>
+                </button>
             </div>
         </div>
         {isMobileOpen && <div className="fixed inset-0 bg-black/50 z-40 lg:hidden backdrop-blur-sm transition-opacity" onClick={() => setIsMobileOpen(false)} />}
@@ -479,7 +618,7 @@ const AppContent: React.FC = () => {
             <div 
               className="h-full w-full rounded-xl sm:rounded-2xl xl:rounded-3xl border-[2px] sm:border-[3px] border-transparent relative overflow-hidden shadow-sm transition-colors duration-300 flex flex-col min-h-0" 
               style={{ 
-                background: settings.darkMode 
+                background: settings?.darkMode 
                   ? 'linear-gradient(#0F172A, #0F172A) padding-box, linear-gradient(to bottom, #F97316, #FBBF24) border-box'
                   : 'linear-gradient(#F5F5F7, #F5F5F7) padding-box, linear-gradient(to bottom, #F97316, #FBBF24) border-box'
               }}
@@ -489,7 +628,7 @@ const AppContent: React.FC = () => {
                 const todayRecord = attendanceRecords?.find(r => r.userId === user?.id && r.date === todayStr);
                 return user && !todayRecord && dismissedSignIn ? (
                   <div onClick={() => setDismissedSignIn(false)} className="bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 p-3 text-center text-xs font-semibold border-b border-red-500/20 flex items-center justify-center space-x-2 cursor-pointer transition duration-300 shrink-0">
-                    <span className="animate-pulse">⚠️ {settings.language === 'sw' ? 'Haujasaini kuingia kazini bado leo! Usiposaini utaonekana haupo kazini. Bofya hapa kusaini sasa.' : "You haven't signed in to work today! You will be marked absent if you don't check in. Click here to check in now."}</span>
+                    <span className="animate-pulse">⚠️ {settings?.language === 'sw' ? 'Haujasaini kuingia kazini bado leo! Usiposaini utaonekana haupo kazini. Bofya hapa kusaini sasa.' : "You haven't signed in to work today! You will be marked absent if you don't check in. Click here to check in now."}</span>
                   </div>
                 ) : null;
               })()}
@@ -499,7 +638,7 @@ const AppContent: React.FC = () => {
                     <div className="flex-1 w-full flex flex-col items-center justify-center min-h-[250px] p-6">
                       <div className="w-8 h-8 border-3 border-[#007AFF] border-t-transparent rounded-full animate-spin"></div>
                       <span className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400 tracking-wide">
-                        {settings.language === 'sw' ? 'Inapakia...' : 'Loading...'}
+                        {settings?.language === 'sw' ? 'Inapakia...' : 'Loading...'}
                       </span>
                     </div>
                   }>
@@ -526,19 +665,19 @@ const AppContent: React.FC = () => {
                   </div>
                   
                   <h3 className="text-2xl font-bold text-gray-900 dark:text-white mb-3">
-                    {settings.language === 'sw' ? 'Saini kuingia Kazini!' : 'Clock In for Duty!'}
+                    {settings?.language === 'sw' ? 'Saini kuingia Kazini!' : 'Clock In for Duty!'}
                   </h3>
                   
                   <p className="text-sm text-gray-500 dark:text-gray-400 mb-8 px-2 leading-relaxed">
-                    {settings.language === 'sw' ? (
+                    {settings?.language === 'sw' ? (
                       <>
-                        Habari ya leo, <span className="font-bold text-gray-800 dark:text-gray-200">{user.name}</span>!<br />
+                        Habari ya leo, <span className="font-bold text-gray-800 dark:text-gray-200">{safeUserDisplayName}</span>!<br />
                         Muda wako wa sasa hivi haujarekodiwa leo kwenye mahudhurio.<br />
                         <span className="font-bold text-red-500 mt-2 block">KUMBUKA: Usiposaini utaonekana haupo kazini leo!</span>
                       </>
                     ) : (
                       <>
-                        Good day, <span className="font-bold text-gray-800 dark:text-gray-200">{user.name}</span>!<br />
+                        Good day, <span className="font-bold text-gray-800 dark:text-gray-200">{safeUserDisplayName}</span>!<br />
                         You have not registered your attendance for today.<br />
                         <span className="font-bold text-red-500 mt-2 block">NOTE: If you don't sign in, you will be marked as absent today!</span>
                       </>
@@ -551,7 +690,7 @@ const AppContent: React.FC = () => {
                         const newRec: AttendanceRecord = {
                           id: Math.random().toString(36).substr(2, 9),
                           userId: user.id,
-                          employeeName: user.name,
+                          employeeName: safeUserDisplayName,
                           date: todayStr,
                           signInTime: new Date().toISOString(),
                           status: 'PRESENT'
@@ -560,14 +699,14 @@ const AppContent: React.FC = () => {
                       }}
                       className="w-full bg-[#007AFF] hover:bg-blue-600 dark:bg-blue-600 dark:hover:bg-blue-500 text-white font-bold py-4 px-6 rounded-2xl transition active:scale-98 shadow-md flex items-center justify-center space-x-2"
                     >
-                      <span>{settings.language === 'sw' ? 'Saini Kuingia Sasa (Clock In)' : 'Sign In Now (Clock In)'}</span>
+                      <span>{settings?.language === 'sw' ? 'Saini Kuingia Sasa (Clock In)' : 'Sign In Now (Clock In)'}</span>
                     </button>
                     
                     <button
                       onClick={() => setDismissedSignIn(true)}
                       className="w-full text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 font-medium py-2 text-sm transition"
                     >
-                      {settings.language === 'sw' ? 'Nitasaini Baadae' : 'Sign in Later'}
+                      {settings?.language === 'sw' ? 'Nitasaini Baadae' : 'Sign in Later'}
                     </button>
                   </div>
                 </div>
@@ -589,6 +728,8 @@ const AppContent: React.FC = () => {
           }}
           defaultPlan={pendingSubscriptionPlan}
         />
+        {/* Background Automatic Google Drive Backup Scheduler (Vendor Only, Active Token Only) */}
+        <GoogleDriveAutoBackupRunner />
       </div>
     </LicenseGate>
   );
