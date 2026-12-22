@@ -66,6 +66,7 @@ import {
   generateFullSystemSQLDump,
   parseFullSystemSQLDump
 } from "./server/mysql.ts";
+import { validateStrongPassword } from "./utils/passwordPolicy.ts";
 import {
   MemoryCache,
   createRateLimiter,
@@ -739,13 +740,35 @@ async function startServer() {
             changed = true;
           }
 
+          let nextLogs = store.logs;
+          const survivingMain = recovery.branches.find((b: any) => b?.isMain) || recovery.branches[0];
+          const hasLegacyMainBranch = recovery.branches.some((b: any) => b?.id === "branch_main");
+          if (!hasLegacyMainBranch && survivingMain && Array.isArray(store.logs)) {
+            let logsChanged = false;
+            nextLogs = store.logs.map((entry: any) => {
+              if (entry && entry.branchId === "branch_main") {
+                logsChanged = true;
+                return { ...entry, branchId: survivingMain.id, branchName: survivingMain.name };
+              }
+              return entry;
+            });
+            if (logsChanged) {
+              changed = true;
+            }
+          }
+
           if (changed) {
+            const nextActiveBranchId = recovery.branches.some((b: any) => b?.id === st.activeBranchId)
+              ? st.activeBranchId
+              : (survivingMain?.id || st.activeBranchId);
             const updatedStore = {
               ...store,
+              ...(nextLogs !== undefined ? { logs: nextLogs } : {}),
               settings: {
                 ...st,
                 tenantId: part.tenantId,
                 branches: recovery.branches,
+                ...(nextActiveBranchId ? { activeBranchId: nextActiveBranchId } : {}),
               },
             };
             const sanitizedTenant = sanitizeServerStore(updatedStore, part.businessType, part.tenantId);
@@ -1774,7 +1797,6 @@ async function startServer() {
       "payrollRecords",
       "attendanceRecords",
       "customerComplaints",
-      "logs",
     ];
 
     const branchMetaMap = new Map<string, { name: string; count: number }>();
@@ -1893,7 +1915,33 @@ async function startServer() {
       repaired = true;
     }
 
-    return { branches: result, repaired };
+    // Remove a duplicate ghost "branch_main" ("Tawi Kuu (Headquarters)" / "Main Branch") on non-default tenants
+    // when the tenant already has its own named branch (e.g. branch_main_<tenantId>) and zero operational records use "branch_main".
+    let finalResult = result;
+    if (safeTenant !== DEFAULT_TENANT_ID && result.length > 1) {
+      const legacyIdx = result.findIndex((b: any) => b?.id === "branch_main");
+      const hasOtherBranch = result.some((b: any) => b?.id && b.id !== "branch_main");
+      if (legacyIdx >= 0 && hasOtherBranch && (!legacyMainStats || legacyMainStats.count === 0)) {
+        const legacyName = String(result[legacyIdx]?.name || "").trim();
+        const isGenericPlaceholder =
+          !legacyName ||
+          legacyName === "Tawi Kuu (Headquarters)" ||
+          legacyName === "Main Branch (Headquarters)" ||
+          legacyName === "Main Branch" ||
+          legacyName === "Headquarters";
+        if (isGenericPlaceholder) {
+          finalResult = result.filter((b: any) => b?.id !== "branch_main");
+          if (finalResult.length > 0 && finalResult.every((b: any) => !b.isMain)) {
+            const preferredMainIdx = finalResult.findIndex((b: any) => b?.id === newStyleMainId);
+            const promoteIdx = preferredMainIdx >= 0 ? preferredMainIdx : 0;
+            finalResult[promoteIdx] = { ...finalResult[promoteIdx], isMain: true };
+          }
+          repaired = true;
+        }
+      }
+    }
+
+    return { branches: finalResult, repaired };
   }
 
   function createDefaultTenantBranches(opts: {
@@ -3650,8 +3698,9 @@ async function startServer() {
         if (cleanUsername === "vendor") {
           return res.status(400).json({ error: 'Jina "vendor" limehifadhiwa kwa ajili ya mtoa mfumo.' });
         }
-        if (cleanPassword.length < 4) {
-          return res.status(400).json({ error: "Neno la siri lazima liwe na angalau herufi 4." });
+        const pwdCheck = validateStrongPassword(cleanPassword, "sw");
+        if (!pwdCheck.valid) {
+          return res.status(400).json({ error: pwdCheck.error });
         }
 
         // Check username collision across all tenants
@@ -3909,8 +3958,9 @@ async function startServer() {
         return res.status(400).json({ error: "Taarifa za mmiliki wa biashara zinahitajika." });
       }
       const cleanPassword = typeof newPassword === "string" ? newPassword.trim() : "";
-      if (cleanPassword.length < 4 || cleanPassword.length > 128) {
-        return res.status(400).json({ error: "Neno la siri jipya lazima liwe na kati ya herufi 4 hadi 128." });
+      const pwdCheck = validateStrongPassword(cleanPassword, "sw");
+      if (!pwdCheck.valid) {
+        return res.status(400).json({ error: pwdCheck.error });
       }
 
       const safeBType = validateBusinessType(businessType, "RETAIL");
@@ -8229,6 +8279,11 @@ async function startServer() {
         return res.status(400).json({ error: "Tafadhali ingiza anwani sahihi ya barua pepe (email address)." });
       }
 
+      const regPwdCheck = validateStrongPassword(String(password || ""), "sw");
+      if (!regPwdCheck.valid) {
+        return res.status(400).json({ error: regPwdCheck.error, code: "WEAK_PASSWORD" });
+      }
+
       const platformSettings = await getGlobalServerSettings();
       const requireRegistrationOtp = platformSettings?.requireRegistrationOtp !== false;
 
@@ -8277,6 +8332,7 @@ async function startServer() {
         sales: [],
         customers: [],
         expenses: [],
+        logs: [],
         settings: { businessType: safeBType, tenantId: newTenantId }
       };
 
@@ -10609,10 +10665,12 @@ async function startServer() {
       if (!rawEmail || !resetToken) {
         return res.status(400).json({ success: false, error: "Taarifa za uthibitisho hazijakamilika." });
       }
-      if (newPassword.length < 6 || newPassword.length > 128) {
+      const resetPwdCheck = validateStrongPassword(newPassword, "sw");
+      if (!resetPwdCheck.valid) {
         return res.status(400).json({
           success: false,
-          error: "Neno la siri jipya lazima liwe na kati ya herufi 6 na 128.",
+          error: resetPwdCheck.error,
+          code: "WEAK_PASSWORD",
         });
       }
       if (confirmPassword !== undefined && newPassword !== confirmPassword) {

@@ -8,6 +8,8 @@ import {
 import { BusinessType, SubscriptionPlan, BusinessRegistrationPayload } from '../types';
 import { getSubscriptionPlans, formatTZSCurrency } from '../services/dalipayService';
 import { getBusinessModulePreviewLabels } from '../utils/businessModules';
+import { validateStrongPassword } from '../utils/passwordPolicy';
+import { PasswordRequirements } from './PasswordRequirements';
 
 interface RegisterBusinessModalProps {
   isOpen: boolean;
@@ -198,8 +200,9 @@ export const RegisterBusinessModal: React.FC<RegisterBusinessModalProps> = ({
         setErrorMessage('Tafadhali ingiza anwani sahihi ya barua pepe (email address).');
         return;
       }
-      if (password.length < 4) {
-        setErrorMessage('Nenosiri lazima liwe na angalau herufi au namba 4.');
+      const pwdCheck = validateStrongPassword(password, 'sw');
+      if (!pwdCheck.valid) {
+        setErrorMessage(pwdCheck.error || 'Nenosiri halijakidhi sheria za usalama.');
         return;
       }
       if (password !== confirmPassword) {
@@ -571,7 +574,7 @@ export const RegisterBusinessModal: React.FC<RegisterBusinessModalProps> = ({
                         required
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Angalau tarakimu 4"
+                        placeholder="Mfano: Nexus@2026"
                         className="w-full bg-[#0F172A] border border-gray-700 rounded-xl px-3.5 py-2.5 text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 text-sm"
                       />
                     </div>
@@ -589,6 +592,7 @@ export const RegisterBusinessModal: React.FC<RegisterBusinessModalProps> = ({
                       />
                     </div>
                   </div>
+                  <PasswordRequirements password={password} language="sw" tone="dark" />
                 </div>
               </div>
 

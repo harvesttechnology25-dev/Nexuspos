@@ -11,6 +11,7 @@ import { VendorVisitorAnalyticsTab } from '../components/VendorVisitorAnalyticsT
 import { VendorAnnouncementTab } from '../components/VendorAnnouncementTab';
 import { VendorSystemBackupTab } from '../components/VendorSystemBackupTab';
 import { VendorSmsTab } from '../components/VendorSmsTab';
+import { validateStrongPassword } from '../utils/passwordPolicy';
 
 interface VendorSystemHealth {
   checkedAt: string;
@@ -381,8 +382,13 @@ const VendorPortal: React.FC = () => {
           return;
       }
       if (importMode === 'NEW_OWNER') {
-          if (!newOwnerForm.businessName.trim() || !newOwnerForm.username.trim() || newOwnerForm.password.length < 4) {
-              setImportErrorMsg('Weka Jina la Biashara, Username, na Neno la Siri (angalau herufi 4).');
+          if (!newOwnerForm.businessName.trim() || !newOwnerForm.username.trim() || !newOwnerForm.password) {
+              setImportErrorMsg('Weka Jina la Biashara, Username, na Neno la Siri.');
+              return;
+          }
+          const ownerPwdCheck = validateStrongPassword(newOwnerForm.password, 'sw');
+          if (!ownerPwdCheck.valid) {
+              setImportErrorMsg(ownerPwdCheck.error || 'Neno la siri halijakidhi sheria za usalama.');
               return;
           }
       }
@@ -485,8 +491,9 @@ const VendorPortal: React.FC = () => {
       setOwnerPasswordError('');
 
       const cleanPass = ownerNewPassword.trim();
-      if (cleanPass.length < 4) {
-          setOwnerPasswordError('Neno la siri jipya lazima liwe na angalau herufi 4.');
+      const ownerPwdCheck = validateStrongPassword(cleanPass, 'sw');
+      if (!ownerPwdCheck.valid) {
+          setOwnerPasswordError(ownerPwdCheck.error || 'Neno la siri jipya halijakidhi sheria za usalama.');
           return;
       }
       if (cleanPass !== ownerConfirmPassword.trim()) {

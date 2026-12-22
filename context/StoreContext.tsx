@@ -2143,6 +2143,11 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                 ...(enforcedBranchId ? { activeBranchId: enforcedBranchId } : {}),
               };
 
+              const loginLogBranch = hydratedSettings.branches && hydratedSettings.branches.length > 0
+                ? (hydratedSettings.branches.find(b => b.id === enforcedBranchId) || hydratedSettings.branches[0])
+                : undefined;
+              const loginOverrideBranch = loginLogBranch ? { id: loginLogBranch.id, name: loginLogBranch.name } : undefined;
+
               if (finalType && finalType !== settings.businessType) {
                   activeBusinessTypeRef.current = finalType;
                   activeTenantIdRef.current = activeTenant;
@@ -2156,7 +2161,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                   safeSessionSet(STORAGE_PREFIX + 'user_session', JSON.stringify(userWithAllowed));
                   safeLocalSet(STORAGE_PREFIX + 'user_session', JSON.stringify(userWithAllowed));
                   pullPartitionFromServer(finalType, activeTenant);
-                  logAction('AUTH', `User logged in: ${u.username}`, userWithAllowed);
+                  logAction('AUTH', `User logged in: ${u.username}`, userWithAllowed, loginOverrideBranch);
                   return { success: true, requireChange: false };
               }
               
@@ -2169,7 +2174,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               setTempUser(null);
               safeSessionSet(STORAGE_PREFIX + 'user_session', JSON.stringify(userWithAllowed));
               safeLocalSet(STORAGE_PREFIX + 'user_session', JSON.stringify(userWithAllowed));
-              logAction('AUTH', `User logged in: ${u.username}`, userWithAllowed);
+              logAction('AUTH', `User logged in: ${u.username}`, userWithAllowed, loginOverrideBranch);
               return { success: true, requireChange: false };
           }
       }
@@ -2488,7 +2493,13 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           setUser(u);
           setTempUser(null);
           refreshSyncIndicators(resolvedTenantId, targetBType);
-          logAction('AUTH', `Offline sign-in: ${u.username}`, u);
+          const offlineLogBranch = safeOfflineBranches.find(b => b.id === safeOfflineActiveBranchId) || safeOfflineBranches[0];
+          logAction(
+            'AUTH',
+            `Offline sign-in: ${u.username}`,
+            u,
+            offlineLogBranch ? { id: offlineLogBranch.id, name: offlineLogBranch.name } : undefined
+          );
           return { success: true, requireChange: false };
       }
 
@@ -3797,10 +3808,15 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
                 user: registeredUser,
                 password: payload.password,
               }).catch(() => {});
-              logAction('AUTH', `New ${chosenType} business registered: ${payload.businessName} (${newTenantId})`, registeredUser);
-
-              // Pull fresh server state for the registered tenant & businessType partition
+              // Pull fresh server state for the registered tenant & businessType partition first
               await pullPartitionFromServer(chosenType, newTenantId, { forceServerTruth: true });
+              const regMainBranch = initialRegBranches[0];
+              logAction(
+                'AUTH',
+                `New ${chosenType} business registered: ${payload.businessName} (${newTenantId})`,
+                registeredUser,
+                regMainBranch ? { id: regMainBranch.id, name: regMainBranch.name } : undefined
+              );
           }
           return data;
       } catch (err: any) {

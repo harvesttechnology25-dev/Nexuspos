@@ -13,6 +13,8 @@ import {
   isModuleAllowedForBusinessType,
   getBusinessModuleLabel
 } from '../utils/businessModules';
+import { validateStrongPassword } from '../utils/passwordPolicy';
+import { PasswordRequirements } from '../components/PasswordRequirements';
 
 interface MainMenuProps {
   setActivePage: (page: string) => void;
@@ -104,8 +106,9 @@ const MainMenu: React.FC<MainMenuProps> = ({ setActivePage }) => {
       return;
     }
     
-    if (newPassword.length < 4) {
-      setError(isSwahili ? 'Neno la siri jipya lazima liwe na angalau herufi 4!' : 'New password must be at least 4 characters long!');
+    const pwdCheck = validateStrongPassword(newPassword, isSwahili ? 'sw' : 'en');
+    if (!pwdCheck.valid) {
+      setError(pwdCheck.error || (isSwahili ? 'Neno la siri jipya halijakidhi sheria za usalama!' : 'New password does not meet security requirements!'));
       return;
     }
     
@@ -244,6 +247,8 @@ const MainMenu: React.FC<MainMenuProps> = ({ setActivePage }) => {
                       className="w-full px-4 py-3 bg-gray-50 dark:bg-slate-800/80 border border-gray-100 dark:border-slate-800/80 focus:border-indigo-500 dark:focus:border-[#1A237E] rounded-xl text-sm focus:outline-none transition-all duration-200 text-gray-900 dark:text-white"
                     />
                   </div>
+
+                  <PasswordRequirements password={newPassword} language={settings.language === 'sw' ? 'sw' : 'en'} />
 
                   <div className="flex items-center space-x-2 px-1">
                     <input

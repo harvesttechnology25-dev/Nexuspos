@@ -8,6 +8,8 @@ import {
 } from 'lucide-react';
 import { BusinessType, SubscriptionPlan } from '../types';
 import { getBusinessModulePreviewLabels } from '../utils/businessModules';
+import { validateStrongPassword, PASSWORD_MIN_LENGTH } from '../utils/passwordPolicy';
+import { PasswordRequirements } from '../components/PasswordRequirements';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import {
   signInOwnerWithGooglePopup,
@@ -448,8 +450,9 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
       setError(isSwahili ? 'Tafadhali ingiza jina la kuingilia (username).' : 'Please choose a username.');
       return;
     }
-    if (regPassword.length < 4) {
-      setError(isSwahili ? 'Neno la siri lazima liwe na angalau herufi 4.' : 'Password must be at least 4 characters long.');
+    const regPwdCheck = validateStrongPassword(regPassword, isSwahili ? 'sw' : 'en');
+    if (!regPwdCheck.valid) {
+      setError(regPwdCheck.error || (isSwahili ? 'Neno la siri halijakidhi sheria za usalama.' : 'Password does not meet security requirements.'));
       return;
     }
     if (regPassword !== regConfirmPassword) {
@@ -576,8 +579,9 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
 
   const handlePasswordChange = (e: React.FormEvent) => {
     e.preventDefault();
-    if (newPassword.length < 4) {
-      setError(isSwahili ? 'Neno la siri lazima liwe na angalau herufi 4.' : 'Password must be at least 4 characters.');
+    const initPwdCheck = validateStrongPassword(newPassword, isSwahili ? 'sw' : 'en');
+    if (!initPwdCheck.valid) {
+      setError(initPwdCheck.error || (isSwahili ? 'Neno la siri halijakidhi sheria za usalama.' : 'Password does not meet security requirements.'));
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -692,8 +696,9 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
   const handleResetPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFpError('');
-    if (fpNewPassword.length < 6) {
-      setFpError(isSwahili ? 'Neno la siri jipya lazima liwe na angalau herufi 6.' : 'New password must be at least 6 characters long.');
+    const fpPwdCheck = validateStrongPassword(fpNewPassword, isSwahili ? 'sw' : 'en');
+    if (!fpPwdCheck.valid) {
+      setFpError(fpPwdCheck.error || (isSwahili ? 'Neno la siri halijakidhi sheria za usalama.' : 'Password does not meet security requirements.'));
       return;
     }
     if (fpNewPassword !== fpConfirmPassword) {
@@ -1035,12 +1040,15 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
                     <input
                       type="password"
                       required
+                      minLength={PASSWORD_MIN_LENGTH}
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
                       placeholder={isSwahili ? 'Thibitisha neno la siri' : 'Confirm new password'}
                       className="w-full px-4 py-3.5 rounded-xl border border-[#007AFF] focus:border-blue-700 focus:ring-2 focus:ring-[#007AFF]/20 text-slate-900 dark:text-white bg-white dark:bg-slate-900 text-sm outline-none"
                     />
                   </div>
+
+                  <PasswordRequirements password={newPassword} language={isSwahili ? 'sw' : 'en'} />
 
                   {error && (
                     <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/40 text-xs text-rose-600 font-semibold text-center">
@@ -1474,12 +1482,12 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
 
                       <div className="relative">
                         <label className="text-xs font-bold text-[#007AFF] absolute -top-2.5 left-4 bg-white dark:bg-slate-900 px-1.5 z-10">
-                          {isSwahili ? 'Neno la Siri Jipya (Angalau Herufi 6)' : 'New Password (Min 6 Characters)'}
+                          {isSwahili ? 'Neno la Siri Jipya' : 'New Password'}
                         </label>
                         <input
                           type={fpShowNewPassword ? 'text' : 'password'}
                           required
-                          minLength={6}
+                          minLength={PASSWORD_MIN_LENGTH}
                           autoFocus
                           value={fpNewPassword}
                           onChange={(e) => setFpNewPassword(e.target.value)}
@@ -1502,7 +1510,7 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
                         <input
                           type={fpShowConfirmPassword ? 'text' : 'password'}
                           required
-                          minLength={6}
+                          minLength={PASSWORD_MIN_LENGTH}
                           value={fpConfirmPassword}
                           onChange={(e) => setFpConfirmPassword(e.target.value)}
                           placeholder="••••••••"
@@ -1516,6 +1524,8 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
                           {fpShowConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                         </button>
                       </div>
+
+                      <PasswordRequirements password={fpNewPassword} language={isSwahili ? 'sw' : 'en'} />
 
                       {fpError && (
                         <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-start gap-2">
@@ -1924,6 +1934,8 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
                           </button>
                         </div>
                       </div>
+
+                      <PasswordRequirements password={regPassword} language={isSwahili ? 'sw' : 'en'} />
 
                       {/* Error Box */}
                       {error && (

@@ -4,6 +4,8 @@ import { authFetch } from '../services/authSession';
 import { getEffectiveBusinessType, getBusinessModuleLabel } from '../utils/businessModules';
 import { processImageFileUpload } from '../utils/lazyWithRetry';
 import { PWAInstallButton } from './PWAInstallButton';
+import { PasswordRequirements } from './PasswordRequirements';
+import { validateStrongPassword } from '../utils/passwordPolicy';
 import { SaleNotificationBell } from './SaleNotificationBell';
 import { Camera, Trash2, User as UserIcon, Upload, ChevronDown, LogOut, KeyRound, Database, Monitor, Maximize2, Minimize2, ZoomIn, ZoomOut, Laptop, Check, Sparkles, Crown, Smartphone, Globe, Building2, MapPin, Plus, Wifi, WifiOff, RefreshCw, UploadCloud } from 'lucide-react';
 
@@ -278,8 +280,9 @@ export const Header: React.FC<HeaderProps> = ({ activePage, onGoToLanding }) => 
       return;
     }
     
-    if (newPassword.length < 4) {
-      setError(isSwahili ? 'Neno la siri jipya lazima liwe na angalau herufi 4!' : 'New password must be at least 4 characters long!');
+    const pwdCheck = validateStrongPassword(newPassword, isSwahili ? 'sw' : 'en');
+    if (!pwdCheck.valid) {
+      setError(pwdCheck.error || (isSwahili ? 'Neno la siri jipya halijakidhi sheria za usalama!' : 'New password does not meet security requirements!'));
       return;
     }
     
@@ -939,6 +942,8 @@ export const Header: React.FC<HeaderProps> = ({ activePage, onGoToLanding }) => 
                       className="w-full px-4 py-3 bg-gray-50 dark:bg-slate-800/80 border border-gray-100 dark:border-slate-800/80 focus:border-indigo-500 dark:focus:border-[#1A237E] rounded-xl text-sm focus:outline-none transition-all duration-200 text-gray-900 dark:text-white"
                     />
                   </div>
+
+                  <PasswordRequirements password={newPassword} language={settings.language === 'sw' ? 'sw' : 'en'} />
 
                   <div className="flex items-center space-x-2 px-1">
                     <input
