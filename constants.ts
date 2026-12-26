@@ -8,7 +8,7 @@ export const DEFAULT_SETTINGS: SystemSettings = {
   tinNumber: '', // Default empty TIN
   accentColor: '#007AFF',
   language: 'en',
-  darkMode: true, // Default dark mode enabled
+  darkMode: false, // Default light mode enabled
   logoUrl: '', 
   useUtc: false,
   businessType: 'RETAIL',
@@ -197,6 +197,7 @@ export const DEFAULT_SETTINGS: SystemSettings = {
   branches: [
     {
       id: 'branch_main',
+      tenantId: 'default',
       name: 'Tawi Kuu (Headquarters)',
       code: 'BR-01',
       phone: '+255 754 000 000',

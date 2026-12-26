@@ -8,6 +8,7 @@ import { ReportInterval, UserRole } from '../types';
 import { MySQLDatabaseManager } from '../components/MySQLDatabaseManager';
 import { SSLManager } from '../components/SSLManager';
 import { VPSDeploymentGuide } from '../components/VPSDeploymentGuide';
+import { TenantSmsWalletPanel } from '../components/TenantSmsWalletPanel';
 
 const SettingsPage: React.FC = () => {
   const { 
@@ -1499,8 +1500,20 @@ const SettingsPage: React.FC = () => {
                 <div className="p-2 bg-gray-100 dark:bg-slate-700 rounded-lg">
                     <MessageSquare className="w-5 h-5 text-gray-600 dark:text-gray-300" />
                 </div>
-                <h2 className="text-xl font-bold text-gray-900 dark:text-white">WhatsApp/SMS Gateway</h2>
+                <h2 className="text-xl font-bold text-gray-900 dark:text-white">
+                  {settings.language === 'sw' ? 'Salio la SMS, Vifurushi & Gateway' : 'SMS Balance, Packages & Gateway'}
+                </h2>
             </div>
+
+            {!isVendor && (
+              <TenantSmsWalletPanel
+                language={settings.language}
+                businessName={settings.storeName}
+                customerName={user?.name || user?.username}
+                defaultPhone={user?.phone || settings.storePhone}
+                tenantId={user?.tenantId || settings.tenantId}
+              />
+            )}
 
             <div className="space-y-6">
                 <div className="flex items-center justify-between bg-gray-50 dark:bg-slate-700/50 p-4 rounded-xl border border-gray-200 dark:border-slate-600">
@@ -1554,44 +1567,23 @@ const SettingsPage: React.FC = () => {
                             </p>
                         </div>
 
-                        {/* API Config Fields - Only if Method is API */}
-                        
+                        {/* API Config Fields - Platform Managed SMS Credits */}
                         {formData.smsConfig?.method === 'API' && (
-                            <>
-                                <div>
-                                    <label className="block text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2">Provider</label>
-                                    <select
-                                        className="w-full px-4 py-3 bg-gray-50 dark:bg-slate-900 border-none rounded-xl focus:ring-2 focus:ring-primary outline-none transition-all appearance-none dark:text-white"
-                                        value={formData.smsConfig.provider}
-                                        onChange={e => setFormData(prev => ({...prev, smsConfig: {...prev.smsConfig!, provider: e.target.value}}))}
-                                    >
-                                        <option value="Twilio">Twilio</option>
-                                        <option value="AfricasTalking">Africa's Talking</option>
-                                        <option value="NextSMS">NextSMS</option>
-                                        <option value="Custom">Custom Gateway</option>
-                                    </select>
+                            <div className="col-span-1 md:col-span-2 p-4 rounded-2xl bg-blue-50 dark:bg-blue-950/30 border border-blue-100 dark:border-blue-900/60 flex items-start gap-3">
+                                <ShieldCheck className="w-5 h-5 text-[#007AFF] shrink-0 mt-0.5" />
+                                <div className="text-xs text-gray-700 dark:text-gray-300 leading-relaxed">
+                                    <p className="font-bold text-gray-900 dark:text-white mb-0.5">
+                                        {settings.language === 'sw'
+                                            ? 'SMS Inatumia Salio la Kifurushi Chako (Hakuna API Key Inayohitajika)'
+                                            : 'SMS Uses Your Paid Credit Balance (No API Key Required)'}
+                                    </p>
+                                    <p>
+                                        {settings.language === 'sw'
+                                            ? 'Ujumbe wote unatumwa moja kwa moja kupitia mfumo mkuu wa Vendor kwa kutumia salio la SMS ulilonunua hapo juu.'
+                                            : 'All messages are securely routed through the platform SMS gateway using the SMS credits in your wallet above.'}
+                                    </p>
                                 </div>
-                                <div>
-                                    <label className="block text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2">Sender ID / Phone</label>
-                                    <input 
-                                        type="text" 
-                                        className="w-full px-4 py-3 bg-gray-50 dark:bg-slate-900 border-none rounded-xl focus:ring-2 focus:ring-primary outline-none transition-all dark:text-white"
-                                        value={formData.smsConfig.senderId}
-                                        onChange={e => setFormData(prev => ({...prev, smsConfig: {...prev.smsConfig!, senderId: e.target.value}}))}
-                                        placeholder="e.g. +14155238886"
-                                    />
-                                </div>
-                                <div className="col-span-1 md:col-span-2">
-                                    <label className="block text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2">API Key / Auth Token</label>
-                                    <input 
-                                        type="password" 
-                                        className="w-full px-4 py-3 bg-gray-50 dark:bg-slate-900 border-none rounded-xl focus:ring-2 focus:ring-primary outline-none transition-all font-mono dark:text-white"
-                                        value={formData.smsConfig.apiKey}
-                                        onChange={e => setFormData(prev => ({...prev, smsConfig: {...prev.smsConfig!, apiKey: e.target.value}}))}
-                                        placeholder="Enter your API Key (e.g. SID:Token)"
-                                    />
-                                </div>
-                            </>
+                            </div>
                         )}
                         
                         {/* Auto-SMS Rules */}

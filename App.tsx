@@ -13,6 +13,8 @@ import { Menu, MapPin, ChevronDown, Check, Plus, LogOut } from 'lucide-react';
 import { Header } from './components/Header';
 import { HeaderAnnouncementMarquee } from './components/HeaderAnnouncementMarquee';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { SaleNotificationBell } from './components/SaleNotificationBell';
+import { SaleNotificationToast } from './components/SaleNotificationToast';
 import { lazyWithRetry, consumeRestoredPage } from './utils/lazyWithRetry';
 import { getEffectiveBusinessType, isModuleAllowedForBusinessType } from './utils/businessModules';
 
@@ -314,9 +316,12 @@ const AppContent: React.FC = () => {
     }
   }, [settings?.darkMode]);
 
+  const userPermissions = Array.isArray(user?.permissions) ? user.permissions : [];
+  const safeUserDisplayName = (user?.name || user?.username || 'User').trim() || 'User';
+
   useEffect(() => {
       if (!settings?.enableMainMenu && activePage === 'home') {
-          setActivePage(user?.permissions.includes('view_dashboard') ? 'dashboard' : 'pos');
+          setActivePage(userPermissions.includes('view_dashboard') ? 'dashboard' : 'pos');
       }
   }, [settings?.enableMainMenu, activePage, user]);
 
@@ -328,7 +333,7 @@ const AppContent: React.FC = () => {
       if (isVendorAccount) {
         setActivePage('vendor');
       } else {
-        setActivePage(settings?.enableMainMenu ? 'home' : (user.permissions.includes('process_sale') ? 'pos' : 'dashboard'));
+        setActivePage(settings?.enableMainMenu ? 'home' : (userPermissions.includes('process_sale') ? 'pos' : 'dashboard'));
       }
     }
   }, [effectiveBusinessType, isVendorAccount, activePage, user, settings?.enableMainMenu]);
@@ -414,31 +419,31 @@ const AppContent: React.FC = () => {
     switch (activePage) {
       case 'landing': return <NexusLanding onGoToPOS={() => setActivePage('pos')} isUserLoggedIn={true} />;
       case 'home': return <MainMenu setActivePage={setActivePage} />;
-      case 'dashboard': return user.permissions.includes('view_dashboard') ? <Dashboard /> : defaultFallback;
-      case 'performance': return user.permissions.includes('view_performance') ? <Performance /> : defaultFallback;
-      case 'profit': return user.permissions.includes('view_profit') ? <Profit /> : defaultFallback;
-      case 'inventory': return user.permissions.includes('manage_inventory') ? <Inventory /> : defaultFallback;
-      case 'batches': return user.permissions.includes('manage_batches') ? <BatchControl /> : defaultFallback;
-      case 'stock-lifecycle': return user.permissions.includes('view_stock_lifecycle') ? <InventoryLifecycle /> : defaultFallback;
-      case 'stock-adjustment': return user.permissions.includes('manage_stock_adjustment') ? <StockAdjustmentPage /> : defaultFallback;
-      case 'suppliers': return user.permissions.includes('manage_suppliers') ? <Suppliers /> : defaultFallback;
-      case 'purchase-orders': return user.permissions.includes('manage_purchase_orders') ? <PurchaseOrders /> : defaultFallback;
-      case 'returns': return user.permissions.includes('manage_returns') ? <Returns /> : defaultFallback;
-      case 'return-purchase-orders': return user.permissions.includes('manage_return_purchase_orders') ? <ReturnPurchaseOrders /> : defaultFallback;
-      case 'expenses': return user.permissions.includes('manage_expenses') ? <Expenses /> : defaultFallback;
-      case 'kitchen': return user.permissions.includes('manage_kitchen') ? <Kitchen /> : defaultFallback;
-      case 'pending-bills': return (user.permissions.includes('process_sale') || user.permissions.includes('view_reports')) ? <PendingBills /> : defaultFallback;
-      case 'debts': return user.permissions.includes('view_reports') ? <Debts /> : defaultFallback;
-      case 'pos': return user.permissions.includes('process_sale') ? <POS /> : defaultFallback;
-      case 'sales': return user.permissions.includes('view_reports') ? <Sales /> : defaultFallback;
-      case 'email-reports': return user.permissions.includes('view_reports') ? <EmailReports /> : defaultFallback;
-      case 'customers': return user.permissions.includes('manage_customers') ? <Customers /> : defaultFallback;
-      case 'logs': return user.permissions.includes('view_logs') ? <ActivityLogs /> : defaultFallback;
-      case 'users': return user.permissions.includes('manage_users') ? <UserManagement /> : defaultFallback;
-      case 'payroll': return (user.permissions.includes('manage_payroll') || user.permissions.includes('manage_users')) ? <Payroll /> : defaultFallback;
-      case 'attendance': return (user.permissions.includes('manage_attendance') || user.permissions.includes('manage_users') || user.permissions.includes('view_reports')) ? <Attendance /> : defaultFallback;
-      case 'branches': return user.permissions.includes('manage_settings') ? <Branches /> : defaultFallback;
-      case 'settings': return user.permissions.includes('manage_settings') ? <SettingsPage /> : defaultFallback;
+      case 'dashboard': return userPermissions.includes('view_dashboard') ? <Dashboard onOpenSettings={() => setActivePage('settings')} /> : defaultFallback;
+      case 'performance': return userPermissions.includes('view_performance') ? <Performance /> : defaultFallback;
+      case 'profit': return userPermissions.includes('view_profit') ? <Profit /> : defaultFallback;
+      case 'inventory': return userPermissions.includes('manage_inventory') ? <Inventory /> : defaultFallback;
+      case 'batches': return userPermissions.includes('manage_batches') ? <BatchControl /> : defaultFallback;
+      case 'stock-lifecycle': return userPermissions.includes('view_stock_lifecycle') ? <InventoryLifecycle /> : defaultFallback;
+      case 'stock-adjustment': return userPermissions.includes('manage_stock_adjustment') ? <StockAdjustmentPage /> : defaultFallback;
+      case 'suppliers': return userPermissions.includes('manage_suppliers') ? <Suppliers /> : defaultFallback;
+      case 'purchase-orders': return userPermissions.includes('manage_purchase_orders') ? <PurchaseOrders /> : defaultFallback;
+      case 'returns': return userPermissions.includes('manage_returns') ? <Returns /> : defaultFallback;
+      case 'return-purchase-orders': return userPermissions.includes('manage_return_purchase_orders') ? <ReturnPurchaseOrders /> : defaultFallback;
+      case 'expenses': return userPermissions.includes('manage_expenses') ? <Expenses /> : defaultFallback;
+      case 'kitchen': return userPermissions.includes('manage_kitchen') ? <Kitchen /> : defaultFallback;
+      case 'pending-bills': return (userPermissions.includes('process_sale') || userPermissions.includes('view_reports')) ? <PendingBills /> : defaultFallback;
+      case 'debts': return userPermissions.includes('view_reports') ? <Debts /> : defaultFallback;
+      case 'pos': return userPermissions.includes('process_sale') ? <POS /> : defaultFallback;
+      case 'sales': return userPermissions.includes('view_reports') ? <Sales /> : defaultFallback;
+      case 'email-reports': return userPermissions.includes('view_reports') ? <EmailReports /> : defaultFallback;
+      case 'customers': return userPermissions.includes('manage_customers') ? <Customers /> : defaultFallback;
+      case 'logs': return userPermissions.includes('view_logs') ? <ActivityLogs /> : defaultFallback;
+      case 'users': return userPermissions.includes('manage_users') ? <UserManagement /> : defaultFallback;
+      case 'payroll': return (userPermissions.includes('manage_payroll') || userPermissions.includes('manage_users')) ? <Payroll /> : defaultFallback;
+      case 'attendance': return (userPermissions.includes('manage_attendance') || userPermissions.includes('manage_users') || userPermissions.includes('view_reports')) ? <Attendance /> : defaultFallback;
+      case 'branches': return userPermissions.includes('manage_settings') ? <Branches /> : defaultFallback;
+      case 'settings': return userPermissions.includes('manage_settings') ? <SettingsPage /> : defaultFallback;
       case 'vendor': return (user.role === 'VENDOR' || user.username === 'vendor') ? <VendorPortal /> : defaultFallback;
       default:
         return defaultFallback;
@@ -462,7 +467,7 @@ const AppContent: React.FC = () => {
                   <Menu className="w-6 h-6" />
                 </button>
                 <span className="text-white font-bold text-sm sm:text-base tracking-tight truncate">
-                  {isVendorAccount ? 'NEXUS POS' : (user?.businessName || settings.storeName || 'Nexus POS')}
+                  {isVendorAccount ? 'NEXUS POS' : (user?.businessName || settings?.storeName || 'Nexus POS')}
                 </span>
             </div>
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -561,20 +566,23 @@ const AppContent: React.FC = () => {
                     })()}
                   </div>
                 )}
+                {!isVendorAccount && <SaleNotificationBell variant="mobile-header" />}
                 <PWAInstallButton language={settings?.language || 'sw'} variant="mobile-header" />
-                <button
-                    onClick={() => {
-                      setViewMode('LANDING');
-                      try { sessionStorage.setItem('nexus_view_mode', 'LANDING'); } catch {}
-                    }}
-                    className="text-[11px] sm:text-xs bg-blue-600/80 hover:bg-blue-600 text-white font-bold px-2 sm:px-2.5 py-1 rounded-lg transition-colors shrink-0"
-                >
-                    {settings?.language === 'sw' ? 'Tovuti' : 'Home'}
-                </button>
+                {isVendorAccount && (
+                  <button
+                      onClick={() => {
+                        setViewMode('LANDING');
+                        try { sessionStorage.setItem('nexus_view_mode', 'LANDING'); } catch {}
+                      }}
+                      className="text-[11px] sm:text-xs bg-blue-600/80 hover:bg-blue-600 text-white font-bold px-2 sm:px-2.5 py-1 rounded-lg transition-colors shrink-0"
+                  >
+                      {settings?.language === 'sw' ? 'Tovuti' : 'Home'}
+                  </button>
+                )}
                 {user.profileImage ? (
-                    <img src={user.profileImage} alt={user.name} className="w-8 h-8 rounded-full object-cover border border-blue-500 shadow-sm shrink-0" />
+                    <img src={user.profileImage} alt={safeUserDisplayName} className="w-8 h-8 rounded-full object-cover border border-blue-500 shadow-sm shrink-0" />
                 ) : (
-                    <div className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center text-white font-bold text-xs shadow-sm shrink-0">{user.name.charAt(0).toUpperCase()}</div>
+                    <div className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center text-white font-bold text-xs shadow-sm shrink-0">{safeUserDisplayName.charAt(0).toUpperCase()}</div>
                 )}
                 <button
                     type="button"
@@ -591,6 +599,12 @@ const AppContent: React.FC = () => {
                 </button>
             </div>
         </div>
+        {!isVendorAccount && (
+          <SaleNotificationToast
+            language={settings?.language || 'sw'}
+            currency="TZS"
+          />
+        )}
         {isMobileOpen && <div className="fixed inset-0 bg-black/50 z-40 lg:hidden backdrop-blur-sm transition-opacity" onClick={() => setIsMobileOpen(false)} />}
         <Sidebar activePage={activePage} setActivePage={setActivePage} isCollapsed={isSidebarCollapsed} toggleCollapse={() => setIsSidebarCollapsed(!isSidebarCollapsed)} isMobileOpen={isMobileOpen} closeMobileMenu={() => setIsMobileOpen(false)} />
         <div className={`transition-all duration-300 pt-16 lg:pt-0 ${isSidebarCollapsed ? 'lg:ml-20' : 'lg:ml-64 xl:ml-72'} h-screen max-h-screen flex flex-col overflow-hidden`}>
@@ -615,7 +629,7 @@ const AppContent: React.FC = () => {
             <div 
               className="h-full w-full rounded-xl sm:rounded-2xl xl:rounded-3xl border-[2px] sm:border-[3px] border-transparent relative overflow-hidden shadow-sm transition-colors duration-300 flex flex-col min-h-0" 
               style={{ 
-                background: settings.darkMode 
+                background: settings?.darkMode 
                   ? 'linear-gradient(#0F172A, #0F172A) padding-box, linear-gradient(to bottom, #F97316, #FBBF24) border-box'
                   : 'linear-gradient(#F5F5F7, #F5F5F7) padding-box, linear-gradient(to bottom, #F97316, #FBBF24) border-box'
               }}
@@ -625,7 +639,7 @@ const AppContent: React.FC = () => {
                 const todayRecord = attendanceRecords?.find(r => r.userId === user?.id && r.date === todayStr);
                 return user && !todayRecord && dismissedSignIn ? (
                   <div onClick={() => setDismissedSignIn(false)} className="bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 p-3 text-center text-xs font-semibold border-b border-red-500/20 flex items-center justify-center space-x-2 cursor-pointer transition duration-300 shrink-0">
-                    <span className="animate-pulse">⚠️ {settings.language === 'sw' ? 'Haujasaini kuingia kazini bado leo! Usiposaini utaonekana haupo kazini. Bofya hapa kusaini sasa.' : "You haven't signed in to work today! You will be marked absent if you don't check in. Click here to check in now."}</span>
+                    <span className="animate-pulse">⚠️ {settings?.language === 'sw' ? 'Haujasaini kuingia kazini bado leo! Usiposaini utaonekana haupo kazini. Bofya hapa kusaini sasa.' : "You haven't signed in to work today! You will be marked absent if you don't check in. Click here to check in now."}</span>
                   </div>
                 ) : null;
               })()}
@@ -635,7 +649,7 @@ const AppContent: React.FC = () => {
                     <div className="flex-1 w-full flex flex-col items-center justify-center min-h-[250px] p-6">
                       <div className="w-8 h-8 border-3 border-[#007AFF] border-t-transparent rounded-full animate-spin"></div>
                       <span className="mt-3 text-xs font-medium text-slate-500 dark:text-slate-400 tracking-wide">
-                        {settings.language === 'sw' ? 'Inapakia...' : 'Loading...'}
+                        {settings?.language === 'sw' ? 'Inapakia...' : 'Loading...'}
                       </span>
                     </div>
                   }>
@@ -662,19 +676,19 @@ const AppContent: React.FC = () => {
                   </div>
                   
                   <h3 className="text-2xl font-bold text-gray-900 dark:text-white mb-3">
-                    {settings.language === 'sw' ? 'Saini kuingia Kazini!' : 'Clock In for Duty!'}
+                    {settings?.language === 'sw' ? 'Saini kuingia Kazini!' : 'Clock In for Duty!'}
                   </h3>
                   
                   <p className="text-sm text-gray-500 dark:text-gray-400 mb-8 px-2 leading-relaxed">
-                    {settings.language === 'sw' ? (
+                    {settings?.language === 'sw' ? (
                       <>
-                        Habari ya leo, <span className="font-bold text-gray-800 dark:text-gray-200">{user.name}</span>!<br />
+                        Habari ya leo, <span className="font-bold text-gray-800 dark:text-gray-200">{safeUserDisplayName}</span>!<br />
                         Muda wako wa sasa hivi haujarekodiwa leo kwenye mahudhurio.<br />
                         <span className="font-bold text-red-500 mt-2 block">KUMBUKA: Usiposaini utaonekana haupo kazini leo!</span>
                       </>
                     ) : (
                       <>
-                        Good day, <span className="font-bold text-gray-800 dark:text-gray-200">{user.name}</span>!<br />
+                        Good day, <span className="font-bold text-gray-800 dark:text-gray-200">{safeUserDisplayName}</span>!<br />
                         You have not registered your attendance for today.<br />
                         <span className="font-bold text-red-500 mt-2 block">NOTE: If you don't sign in, you will be marked as absent today!</span>
                       </>
@@ -687,7 +701,7 @@ const AppContent: React.FC = () => {
                         const newRec: AttendanceRecord = {
                           id: Math.random().toString(36).substr(2, 9),
                           userId: user.id,
-                          employeeName: user.name,
+                          employeeName: safeUserDisplayName,
                           date: todayStr,
                           signInTime: new Date().toISOString(),
                           status: 'PRESENT'
@@ -696,14 +710,14 @@ const AppContent: React.FC = () => {
                       }}
                       className="w-full bg-[#007AFF] hover:bg-blue-600 dark:bg-blue-600 dark:hover:bg-blue-500 text-white font-bold py-4 px-6 rounded-2xl transition active:scale-98 shadow-md flex items-center justify-center space-x-2"
                     >
-                      <span>{settings.language === 'sw' ? 'Saini Kuingia Sasa (Clock In)' : 'Sign In Now (Clock In)'}</span>
+                      <span>{settings?.language === 'sw' ? 'Saini Kuingia Sasa (Clock In)' : 'Sign In Now (Clock In)'}</span>
                     </button>
                     
                     <button
                       onClick={() => setDismissedSignIn(true)}
                       className="w-full text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 font-medium py-2 text-sm transition"
                     >
-                      {settings.language === 'sw' ? 'Nitasaini Baadae' : 'Sign in Later'}
+                      {settings?.language === 'sw' ? 'Nitasaini Baadae' : 'Sign in Later'}
                     </button>
                   </div>
                 </div>

@@ -3,11 +3,13 @@ import { useStore } from '../context/StoreContext';
 import { 
   Building2, Store, Car, Utensils, Pill, FileText, Landmark, 
   User, Phone, Mail, Lock, ShieldCheck, ArrowRight, ArrowLeft, 
-  CheckCircle2, Sparkles, X, AlertCircle, Loader2, CreditCard, RefreshCw
+  CheckCircle2, Sparkles, X, AlertCircle, Loader2, CreditCard, RefreshCw, MapPin
 } from 'lucide-react';
 import { BusinessType, SubscriptionPlan, BusinessRegistrationPayload } from '../types';
 import { getSubscriptionPlans, formatTZSCurrency } from '../services/dalipayService';
 import { getBusinessModulePreviewLabels } from '../utils/businessModules';
+import { validateStrongPassword } from '../utils/passwordPolicy';
+import { PasswordRequirements } from './PasswordRequirements';
 
 interface RegisterBusinessModalProps {
   isOpen: boolean;
@@ -139,6 +141,7 @@ export const RegisterBusinessModal: React.FC<RegisterBusinessModalProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           email: cleanEmail,
+          phone: phone.trim(),
           username: username.toLowerCase().trim(),
           businessName: businessName.trim(),
           ownerName: ownerName.trim() || businessName.trim(),
@@ -182,6 +185,10 @@ export const RegisterBusinessModal: React.FC<RegisterBusinessModalProps> = ({
         setErrorMessage('Tafadhali ingiza jina la biashara au duka lako.');
         return;
       }
+      if (!address.trim()) {
+        setErrorMessage('Tafadhali ingiza eneo au mtaa wa biashara yako (Location).');
+        return;
+      }
       setStep(2);
     } else if (step === 2) {
       const cleanEmail = email.trim().toLowerCase();
@@ -193,8 +200,9 @@ export const RegisterBusinessModal: React.FC<RegisterBusinessModalProps> = ({
         setErrorMessage('Tafadhali ingiza anwani sahihi ya barua pepe (email address).');
         return;
       }
-      if (password.length < 4) {
-        setErrorMessage('Nenosiri lazima liwe na angalau herufi au namba 4.');
+      const pwdCheck = validateStrongPassword(password, 'sw');
+      if (!pwdCheck.valid) {
+        setErrorMessage(pwdCheck.error || 'Nenosiri halijakidhi sheria za usalama.');
         return;
       }
       if (password !== confirmPassword) {
@@ -261,7 +269,7 @@ export const RegisterBusinessModal: React.FC<RegisterBusinessModalProps> = ({
       ownerName: ownerName.trim(),
       phone: phone.trim(),
       email: email.trim().toLowerCase(),
-      address: address.trim() || 'Tanzania',
+      address: address.trim(),
       username: username.toLowerCase().trim(),
       password,
       plan: selectedPlan,
@@ -444,15 +452,19 @@ export const RegisterBusinessModal: React.FC<RegisterBusinessModalProps> = ({
 
               <div>
                 <label className="block text-xs font-bold uppercase text-gray-400 tracking-wider mb-2">
-                  Eneo / Mtaa (Location)
+                  Eneo / Mtaa wa Biashara (Location) <span className="text-rose-500">*</span>
                 </label>
-                <input
-                  type="text"
-                  value={address}
-                  onChange={(e) => setAddress(e.target.value)}
-                  placeholder="Mfano: Sinza, Dar es Salaam / Arusha Mjini"
-                  className="w-full bg-[#1E293B] border border-gray-700/60 rounded-2xl px-4 py-3 text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 text-sm"
-                />
+                <div className="relative">
+                  <MapPin className="w-5 h-5 absolute left-4 top-1/2 -translate-y-1/2 text-gray-500" />
+                  <input
+                    type="text"
+                    required
+                    value={address}
+                    onChange={(e) => setAddress(e.target.value)}
+                    placeholder="Mfano: Sinza, Dar es Salaam / Arusha Mjini"
+                    className="w-full bg-[#1E293B] border border-gray-700/60 rounded-2xl pl-12 pr-4 py-3 text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 text-sm"
+                  />
+                </div>
               </div>
 
               <div className="pt-4 flex justify-end">
@@ -562,7 +574,7 @@ export const RegisterBusinessModal: React.FC<RegisterBusinessModalProps> = ({
                         required
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Angalau tarakimu 4"
+                        placeholder="Mfano: Nexus@2026"
                         className="w-full bg-[#0F172A] border border-gray-700 rounded-xl px-3.5 py-2.5 text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 text-sm"
                       />
                     </div>
@@ -580,6 +592,7 @@ export const RegisterBusinessModal: React.FC<RegisterBusinessModalProps> = ({
                       />
                     </div>
                   </div>
+                  <PasswordRequirements password={password} language="sw" tone="dark" />
                 </div>
               </div>
 

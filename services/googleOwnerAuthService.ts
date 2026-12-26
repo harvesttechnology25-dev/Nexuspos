@@ -1,6 +1,7 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getAuth,
+  Auth,
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
@@ -8,9 +9,14 @@ import {
 } from 'firebase/auth';
 import firebaseConfig from '../firebase-applet-config.json';
 
-// Reuse existing Firebase app instance (never call initializeApp twice)
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-const auth = getAuth(app);
+let cachedAuth: Auth | null = null;
+function getOwnerFirebaseAuth(): Auth {
+  if (!cachedAuth) {
+    const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+    cachedAuth = getAuth(app);
+  }
+  return cachedAuth;
+}
 
 export interface GoogleOwnerAuthResult {
   idToken: string;
@@ -28,6 +34,7 @@ function buildOwnerGoogleProvider(): GoogleAuthProvider {
 }
 
 export async function signInOwnerWithGooglePopup(): Promise<GoogleOwnerAuthResult> {
+  const auth = getOwnerFirebaseAuth();
   const provider = buildOwnerGoogleProvider();
   const result = await signInWithPopup(auth, provider);
   const idToken = await result.user.getIdToken();
@@ -40,6 +47,7 @@ export async function signInOwnerWithGooglePopup(): Promise<GoogleOwnerAuthResul
 }
 
 export async function signInOwnerWithGoogleRedirect(): Promise<void> {
+  const auth = getOwnerFirebaseAuth();
   const provider = buildOwnerGoogleProvider();
   await signInWithRedirect(auth, provider);
 }
@@ -49,6 +57,7 @@ export async function consumeOwnerGoogleRedirectResult(): Promise<GoogleOwnerAut
   if (consumedRedirectOnce) return null;
   consumedRedirectOnce = true;
   try {
+    const auth = getOwnerFirebaseAuth();
     const result = await getRedirectResult(auth);
     if (!result?.user) return null;
     const idToken = await result.user.getIdToken();

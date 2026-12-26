@@ -4,10 +4,12 @@ import {
   Lock, User, Key, Eye, EyeOff, AlertCircle, 
   Sparkles, ArrowRight, ArrowLeft, Building2, Store, Car, 
   Utensils, Pill, FileText, Landmark, CheckCircle2, ChevronRight, 
-  Phone, Mail, Globe, Check, ShieldCheck, RefreshCw, Loader2, WifiOff
+  Phone, Mail, Globe, Check, ShieldCheck, RefreshCw, Loader2, WifiOff, MapPin
 } from 'lucide-react';
 import { BusinessType, SubscriptionPlan } from '../types';
 import { getBusinessModulePreviewLabels } from '../utils/businessModules';
+import { validateStrongPassword, PASSWORD_MIN_LENGTH } from '../utils/passwordPolicy';
+import { PasswordRequirements } from '../components/PasswordRequirements';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import {
   signInOwnerWithGooglePopup,
@@ -142,6 +144,7 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
   // Register form state
   const [regBusinessName, setRegBusinessName] = useState('');
   const [regBusinessType, setRegBusinessType] = useState<BusinessType>('RETAIL');
+  const [regAddress, setRegAddress] = useState('');
   const [regOwnerName, setRegOwnerName] = useState('');
   const [regPhone, setRegPhone] = useState('');
   const [regEmail, setRegEmail] = useState('');
@@ -361,6 +364,7 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           email: cleanEmail,
+          phone: regPhone.trim(),
           username: regUsername.trim(),
           businessName: regBusinessName.trim(),
           ownerName: regOwnerName.trim() || regBusinessName.trim(),
@@ -373,7 +377,7 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
         const directRes = await registerBusiness({
           businessName: regBusinessName.trim(),
           businessType: regBusinessType,
-          address: 'Tanzania',
+          address: regAddress.trim(),
           ownerName: regOwnerName.trim() || regBusinessName.trim(),
           phone: regPhone.trim(),
           email: cleanEmail,
@@ -426,6 +430,10 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
       setError(isSwahili ? 'Tafadhali ingiza jina la biashara au duka lako.' : 'Please enter your business name.');
       return;
     }
+    if (!regAddress.trim()) {
+      setError(isSwahili ? 'Tafadhali ingiza eneo au mtaa wa biashara yako (Location).' : 'Please enter your business location.');
+      return;
+    }
     if (!regPhone.trim()) {
       setError(isSwahili ? 'Tafadhali ingiza namba ya simu.' : 'Please enter your phone number.');
       return;
@@ -442,8 +450,9 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
       setError(isSwahili ? 'Tafadhali ingiza jina la kuingilia (username).' : 'Please choose a username.');
       return;
     }
-    if (regPassword.length < 4) {
-      setError(isSwahili ? 'Neno la siri lazima liwe na angalau herufi 4.' : 'Password must be at least 4 characters long.');
+    const regPwdCheck = validateStrongPassword(regPassword, isSwahili ? 'sw' : 'en');
+    if (!regPwdCheck.valid) {
+      setError(regPwdCheck.error || (isSwahili ? 'Neno la siri halijakidhi sheria za usalama.' : 'Password does not meet security requirements.'));
       return;
     }
     if (regPassword !== regConfirmPassword) {
@@ -457,7 +466,7 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
         const res = await registerBusiness({
           businessName: regBusinessName.trim(),
           businessType: regBusinessType,
-          address: 'Tanzania',
+          address: regAddress.trim(),
           ownerName: regOwnerName.trim() || regBusinessName.trim(),
           phone: regPhone.trim(),
           email: regEmail.trim().toLowerCase(),
@@ -515,7 +524,7 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
       const res = await registerBusiness({
         businessName: regBusinessName.trim(),
         businessType: regBusinessType,
-        address: 'Tanzania',
+        address: regAddress.trim(),
         ownerName: regOwnerName.trim() || regBusinessName.trim(),
         phone: regPhone.trim(),
         email: regEmail.trim().toLowerCase(),
@@ -570,8 +579,9 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
 
   const handlePasswordChange = (e: React.FormEvent) => {
     e.preventDefault();
-    if (newPassword.length < 4) {
-      setError(isSwahili ? 'Neno la siri lazima liwe na angalau herufi 4.' : 'Password must be at least 4 characters.');
+    const initPwdCheck = validateStrongPassword(newPassword, isSwahili ? 'sw' : 'en');
+    if (!initPwdCheck.valid) {
+      setError(initPwdCheck.error || (isSwahili ? 'Neno la siri halijakidhi sheria za usalama.' : 'Password does not meet security requirements.'));
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -686,8 +696,9 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
   const handleResetPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFpError('');
-    if (fpNewPassword.length < 6) {
-      setFpError(isSwahili ? 'Neno la siri jipya lazima liwe na angalau herufi 6.' : 'New password must be at least 6 characters long.');
+    const fpPwdCheck = validateStrongPassword(fpNewPassword, isSwahili ? 'sw' : 'en');
+    if (!fpPwdCheck.valid) {
+      setFpError(fpPwdCheck.error || (isSwahili ? 'Neno la siri halijakidhi sheria za usalama.' : 'Password does not meet security requirements.'));
       return;
     }
     if (fpNewPassword !== fpConfirmPassword) {
@@ -1029,12 +1040,15 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
                     <input
                       type="password"
                       required
+                      minLength={PASSWORD_MIN_LENGTH}
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
                       placeholder={isSwahili ? 'Thibitisha neno la siri' : 'Confirm new password'}
                       className="w-full px-4 py-3.5 rounded-xl border border-[#007AFF] focus:border-blue-700 focus:ring-2 focus:ring-[#007AFF]/20 text-slate-900 dark:text-white bg-white dark:bg-slate-900 text-sm outline-none"
                     />
                   </div>
+
+                  <PasswordRequirements password={newPassword} language={isSwahili ? 'sw' : 'en'} />
 
                   {error && (
                     <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/40 text-xs text-rose-600 font-semibold text-center">
@@ -1468,12 +1482,12 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
 
                       <div className="relative">
                         <label className="text-xs font-bold text-[#007AFF] absolute -top-2.5 left-4 bg-white dark:bg-slate-900 px-1.5 z-10">
-                          {isSwahili ? 'Neno la Siri Jipya (Angalau Herufi 6)' : 'New Password (Min 6 Characters)'}
+                          {isSwahili ? 'Neno la Siri Jipya' : 'New Password'}
                         </label>
                         <input
                           type={fpShowNewPassword ? 'text' : 'password'}
                           required
-                          minLength={6}
+                          minLength={PASSWORD_MIN_LENGTH}
                           autoFocus
                           value={fpNewPassword}
                           onChange={(e) => setFpNewPassword(e.target.value)}
@@ -1496,7 +1510,7 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
                         <input
                           type={fpShowConfirmPassword ? 'text' : 'password'}
                           required
-                          minLength={6}
+                          minLength={PASSWORD_MIN_LENGTH}
                           value={fpConfirmPassword}
                           onChange={(e) => setFpConfirmPassword(e.target.value)}
                           placeholder="••••••••"
@@ -1510,6 +1524,8 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
                           {fpShowConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                         </button>
                       </div>
+
+                      <PasswordRequirements password={fpNewPassword} language={isSwahili ? 'sw' : 'en'} />
 
                       {fpError && (
                         <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-start gap-2">
@@ -1728,6 +1744,22 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
                         />
                       </div>
 
+                      {/* Business Location (Used as Default Main Branch Location) */}
+                      <div className="relative">
+                        <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 absolute -top-2.5 left-4 bg-white dark:bg-slate-900 px-1.5 z-10">
+                          {isSwahili ? 'Eneo / Mtaa wa Biashara (Location)' : 'Business Location (Main Branch)'} *
+                        </label>
+                        <MapPin className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          required
+                          value={regAddress}
+                          onChange={(e) => setRegAddress(e.target.value)}
+                          placeholder={isSwahili ? 'Mfano: Sinza, Dar es Salaam / Arusha Mjini' : 'e.g. Sinza, Dar es Salaam / Arusha'}
+                          className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 focus:border-[#007AFF] focus:ring-2 focus:ring-[#007AFF]/20 text-slate-900 dark:text-white bg-transparent text-sm outline-none transition-all font-medium"
+                        />
+                      </div>
+
                       {/* ALL 6 SYSTEM BUSINESS TYPES SELECTOR */}
                       <div>
                         <div className="flex items-center justify-between mb-2 px-1">
@@ -1902,6 +1934,8 @@ export const Login: React.FC<LoginProps> = ({ onBackToLanding, initialMode = 'LO
                           </button>
                         </div>
                       </div>
+
+                      <PasswordRequirements password={regPassword} language={isSwahili ? 'sw' : 'en'} />
 
                       {/* Error Box */}
                       {error && (

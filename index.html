@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
   <head>
@@ -18,6 +17,69 @@
   </head>
   <body class="text-slate-900 bg-[#F5F5F7] dark:bg-slate-950 dark:text-slate-100 transition-colors duration-300">
     <div id="root"></div>
+    <script>
+      (function () {
+        function clearStaleCachesAndSw() {
+          var tasks = [];
+          try {
+            if ('serviceWorker' in navigator) {
+              tasks.push(
+                navigator.serviceWorker.getRegistrations().then(function (regs) {
+                  return Promise.all(regs.map(function (r) { return r.unregister().catch(function () {}); }));
+                }).catch(function () {})
+              );
+            }
+          } catch (e) {}
+          try {
+            if ('caches' in window) {
+              tasks.push(
+                caches.keys().then(function (keys) {
+                  return Promise.all(keys.map(function (k) { return caches.delete(k).catch(function () {}); }));
+                }).catch(function () {})
+              );
+            }
+          } catch (e) {}
+          return Promise.all(tasks);
+        }
+
+        window.__NEXUS_BOOT_TIMER__ = setTimeout(function () {
+          if (window.__NEXUS_APP_MOUNTED__) return;
+          var root = document.getElementById('root');
+          if (!root || root.childElementCount > 0) return;
+
+          var alreadyRetried = false;
+          try {
+            alreadyRetried = sessionStorage.getItem('nexus_boot_auto_recovered') === '1';
+          } catch (e) {}
+
+          if (!alreadyRetried) {
+            try { sessionStorage.setItem('nexus_boot_auto_recovered', '1'); } catch (e) {}
+            clearStaleCachesAndSw().finally(function () {
+              window.location.reload();
+            });
+            return;
+          }
+
+          root.innerHTML =
+            '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:system-ui,-apple-system,sans-serif;background:#F5F5F7;color:#0F172A;">' +
+              '<div style="max-width:380px;width:100%;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:20px;padding:28px;text-align:center;box-shadow:0 10px 30px rgba(15,23,42,0.08);">' +
+                '<h2 style="margin:0 0 8px;font-size:18px;font-weight:700;">Mfumo unachelewa kufunguka</h2>' +
+                '<p style="margin:0 0 20px;font-size:13px;color:#64748B;line-height:1.5;">Bonyeza kitufe hapa chini kusafisha kache ya kivinjari na kufungua upya Nexus POS.</p>' +
+                '<button id="nexus-recovery-reload" type="button" style="width:100%;padding:12px 16px;border:none;border-radius:12px;background:#007AFF;color:#FFFFFF;font-weight:700;font-size:14px;cursor:pointer;">Pakia Upya / Reload</button>' +
+              '</div>' +
+            '</div>';
+          var btn = document.getElementById('nexus-recovery-reload');
+          if (btn) {
+            btn.addEventListener('click', function () {
+              try { sessionStorage.removeItem('nexus_boot_auto_recovered'); } catch (e) {}
+              clearStaleCachesAndSw().finally(function () {
+                window.location.reload();
+              });
+            });
+          }
+        }, 8000);
+      })();
+    </script>
     <script type="module" src="/index.tsx"></script>
   </body>
 </html>

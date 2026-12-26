@@ -4,6 +4,9 @@ import { authFetch } from '../services/authSession';
 import { getEffectiveBusinessType, getBusinessModuleLabel } from '../utils/businessModules';
 import { processImageFileUpload } from '../utils/lazyWithRetry';
 import { PWAInstallButton } from './PWAInstallButton';
+import { PasswordRequirements } from './PasswordRequirements';
+import { validateStrongPassword } from '../utils/passwordPolicy';
+import { SaleNotificationBell } from './SaleNotificationBell';
 import { Camera, Trash2, User as UserIcon, Upload, ChevronDown, LogOut, KeyRound, Database, Monitor, Maximize2, Minimize2, ZoomIn, ZoomOut, Laptop, Check, Sparkles, Crown, Smartphone, Globe, Building2, MapPin, Plus, Wifi, WifiOff, RefreshCw, UploadCloud } from 'lucide-react';
 
 interface HeaderProps {
@@ -105,8 +108,12 @@ export const Header: React.FC<HeaderProps> = ({ activePage, onGoToLanding }) => 
     setIsScreenMenuOpen(false);
   };
 
-  // Check MySQL Database Status
+  // Check MySQL Database Status (Vendor only)
   useEffect(() => {
+    if (!(user?.role === 'VENDOR' || user?.username === 'vendor')) {
+      setIsMySQLConnected(null);
+      return;
+    }
     let isMounted = true;
     const tenantId = user?.tenantId || settings?.tenantId || 'default';
     const bType = settings?.businessType || 'RETAIL';
@@ -129,7 +136,7 @@ export const Header: React.FC<HeaderProps> = ({ activePage, onGoToLanding }) => 
       isMounted = false;
       clearInterval(interval);
     };
-  }, [user?.tenantId, settings?.tenantId, settings?.businessType]);
+  }, [user?.role, user?.username, user?.tenantId, settings?.tenantId, settings?.businessType]);
 
   // Password Change State
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
@@ -141,12 +148,6 @@ export const Header: React.FC<HeaderProps> = ({ activePage, onGoToLanding }) => 
 
   const handleManualSyncClick = async () => {
     const sw = settings.language === 'sw';
-    if (needsReauthToSync && isOnline) {
-      setUnlockSyncError('');
-      setUnlockSyncPassword('');
-      setIsUnlockSyncOpen(true);
-      return;
-    }
     const result = await syncOfflineChangesNow();
     if (result.needsReauth) {
       setUnlockSyncError(result.message || '');
@@ -279,8 +280,9 @@ export const Header: React.FC<HeaderProps> = ({ activePage, onGoToLanding }) => 
       return;
     }
     
-    if (newPassword.length < 4) {
-      setError(isSwahili ? 'Neno la siri jipya lazima liwe na angalau herufi 4!' : 'New password must be at least 4 characters long!');
+    const pwdCheck = validateStrongPassword(newPassword, isSwahili ? 'sw' : 'en');
+    if (!pwdCheck.valid) {
+      setError(pwdCheck.error || (isSwahili ? 'Neno la siri jipya halijakidhi sheria za usalama!' : 'New password does not meet security requirements!'));
       return;
     }
     
@@ -422,8 +424,8 @@ export const Header: React.FC<HeaderProps> = ({ activePage, onGoToLanding }) => 
         </div>
         )}
 
-        {/* Quick Link to Landing Website */}
-        {onGoToLanding && (
+        {/* Quick Link to Landing Website (Vendor only) */}
+        {onGoToLanding && isVendorAccount && (
           <button
             type="button"
             onClick={onGoToLanding}
@@ -518,8 +520,11 @@ export const Header: React.FC<HeaderProps> = ({ activePage, onGoToLanding }) => 
           );
         })()}
 
-        {/* MySQL Database Status Badge */}
-        {isMySQLConnected !== null && (
+        {/* Real-time Sale Notification Bell (Business Accounts) */}
+        {!isVendorAccount && <SaleNotificationBell variant="header" />}
+
+        {/* MySQL Database Status Badge (Vendor only) */}
+        {isVendorAccount && isMySQLConnected !== null && (
           <div className={`hidden 2xl:flex items-center space-x-1.5 px-3 py-1 rounded-full text-[11px] font-bold border transition-colors shadow-xs ${
             isMySQLConnected 
               ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60'
@@ -534,7 +539,8 @@ export const Header: React.FC<HeaderProps> = ({ activePage, onGoToLanding }) => 
         {/* Download / Install PWA App Button (auto-hides when installed) */}
         <PWAInstallButton language={settings.language} variant="header" />
 
-        {/* Screen Fit & Zoom Controller */}
+        {/* Screen Fit & Zoom Controller (Vendor only) */}
+        {isVendorAccount && (
         <div className="relative" ref={screenMenuRef}>
           <div className="flex items-center bg-gray-100/90 dark:bg-slate-800/90 rounded-xl p-1 border border-gray-200/80 dark:border-slate-700/80 shadow-xs">
             <button
@@ -734,6 +740,7 @@ export const Header: React.FC<HeaderProps> = ({ activePage, onGoToLanding }) => 
             </div>
           )}
         </div>
+        )}
 
         {/* Dynamic greeting message */}
         <div className="text-right hidden xl:block">
@@ -935,6 +942,8 @@ export const Header: React.FC<HeaderProps> = ({ activePage, onGoToLanding }) => 
                       className="w-full px-4 py-3 bg-gray-50 dark:bg-slate-800/80 border border-gray-100 dark:border-slate-800/80 focus:border-indigo-500 dark:focus:border-[#1A237E] rounded-xl text-sm focus:outline-none transition-all duration-200 text-gray-900 dark:text-white"
                     />
                   </div>
+
+                  <PasswordRequirements password={newPassword} language={settings.language === 'sw' ? 'sw' : 'en'} />
 
                   <div className="flex items-center space-x-2 px-1">
                     <input

@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useStore } from '../context/StoreContext';
 import { authFetch } from '../services/authSession';
-import { ShieldCheck, Calendar, Crown, Copy, Check, Store, Utensils, Pill, Printer, AlertCircle, Coins, Banknote, Car, Users, Plus, KeyRound, CreditCard, RefreshCw, Smartphone, CheckCircle2, DollarSign, ArrowUpRight, ExternalLink, Shield, Lock, Wallet, ArrowRight, Eye, EyeOff, Save, Search, Clock, XCircle, X, Building2, Mail, Send, Upload, Database, FileCode, UserPlus, Globe, MapPin, Phone, Layers, Package, Trash2, Info, Activity, HardDrive, Server, Cpu, AlertTriangle, TrendingUp, Megaphone } from 'lucide-react';
+import { ShieldCheck, Calendar, Crown, Copy, Check, Store, Utensils, Pill, Printer, AlertCircle, Coins, Banknote, Car, Users, Plus, KeyRound, CreditCard, RefreshCw, Smartphone, CheckCircle2, DollarSign, ArrowUpRight, ExternalLink, Shield, Lock, Wallet, ArrowRight, Eye, EyeOff, Save, Search, Clock, XCircle, X, Building2, Mail, Send, Upload, Database, FileCode, UserPlus, Globe, MapPin, Phone, Layers, Package, Trash2, Info, Activity, HardDrive, Server, Cpu, AlertTriangle, TrendingUp, Megaphone, MessageSquare } from 'lucide-react';
 import { BusinessType, User, UserRole, Permission, DaliPayConfig, DaliPayTransaction, SubscriptionPlan, PackageLimitsAndFeatures, PlatformSiteInfo } from '../types';
 import { DEFAULT_SETTINGS } from '../constants';
 import { getSubscriptionPlans } from '../services/dalipayService';
@@ -10,6 +10,8 @@ import { VendorRevenueTransactionsTab } from '../components/VendorRevenueTransac
 import { VendorVisitorAnalyticsTab } from '../components/VendorVisitorAnalyticsTab';
 import { VendorAnnouncementTab } from '../components/VendorAnnouncementTab';
 import { VendorSystemBackupTab } from '../components/VendorSystemBackupTab';
+import { VendorSmsTab } from '../components/VendorSmsTab';
+import { validateStrongPassword } from '../utils/passwordPolicy';
 
 interface VendorSystemHealth {
   checkedAt: string;
@@ -128,8 +130,9 @@ const VendorPortal: React.FC = () => {
   const [keyType, setKeyType] = useState<'LIFETIME' | 'TRIAL'>('LIFETIME');
   const [isCopied, setIsCopied] = useState(false);
   const [updateFeedback, setUpdateFeedback] = useState('');
-  const [activeTab, setActiveTab] = useState<'DALIPAY' | 'OWNERS' | 'TRANSACTIONS' | 'VISITORS' | 'ANNOUNCEMENTS' | 'WEBSITE' | 'EMAILJS' | 'LICENSE' | 'ADMINS' | 'SYSTEM_HEALTH' | 'SYSTEM_BACKUP'>('DALIPAY');
+  const [activeTab, setActiveTab] = useState<'DALIPAY' | 'OWNERS' | 'TRANSACTIONS' | 'VISITORS' | 'ANNOUNCEMENTS' | 'SMS' | 'WEBSITE' | 'EMAILJS' | 'LICENSE' | 'ADMINS' | 'SYSTEM_HEALTH' | 'SYSTEM_BACKUP'>('DALIPAY');
   const [isAutoBackupActive, setIsAutoBackupActive] = useState<boolean>(false);
+  const [smsPoolBalance, setSmsPoolBalance] = useState<number | null>(null);
   const [isAnnouncementActive, setIsAnnouncementActive] = useState<boolean>(Boolean(settings.platformAnnouncement?.enabled && settings.platformAnnouncement?.message?.trim()));
 
   useEffect(() => {
@@ -379,8 +382,13 @@ const VendorPortal: React.FC = () => {
           return;
       }
       if (importMode === 'NEW_OWNER') {
-          if (!newOwnerForm.businessName.trim() || !newOwnerForm.username.trim() || newOwnerForm.password.length < 4) {
-              setImportErrorMsg('Weka Jina la Biashara, Username, na Neno la Siri (angalau herufi 4).');
+          if (!newOwnerForm.businessName.trim() || !newOwnerForm.username.trim() || !newOwnerForm.password) {
+              setImportErrorMsg('Weka Jina la Biashara, Username, na Neno la Siri.');
+              return;
+          }
+          const ownerPwdCheck = validateStrongPassword(newOwnerForm.password, 'sw');
+          if (!ownerPwdCheck.valid) {
+              setImportErrorMsg(ownerPwdCheck.error || 'Neno la siri halijakidhi sheria za usalama.');
               return;
           }
       }
@@ -483,8 +491,9 @@ const VendorPortal: React.FC = () => {
       setOwnerPasswordError('');
 
       const cleanPass = ownerNewPassword.trim();
-      if (cleanPass.length < 4) {
-          setOwnerPasswordError('Neno la siri jipya lazima liwe na angalau herufi 4.');
+      const ownerPwdCheck = validateStrongPassword(cleanPass, 'sw');
+      if (!ownerPwdCheck.valid) {
+          setOwnerPasswordError(ownerPwdCheck.error || 'Neno la siri jipya halijakidhi sheria za usalama.');
           return;
       }
       if (cleanPass !== ownerConfirmPassword.trim()) {
@@ -1502,6 +1511,27 @@ const VendorPortal: React.FC = () => {
                         : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
                 }`}>
                   {systemHealth.overallStatus === 'CRITICAL' ? 'TATIZO' : systemHealth.overallStatus === 'WARNING' ? 'TAHADHARI' : 'SAWA'}
+                </span>
+              )}
+          </button>
+
+          <button
+              onClick={() => setActiveTab('SMS')}
+              className={`px-5 py-3 rounded-2xl font-bold text-sm transition-all flex items-center gap-2 cursor-pointer ${
+                activeTab === 'SMS'
+                  ? 'bg-[#007AFF] text-white shadow-md shadow-blue-500/25 ring-2 ring-[#007AFF]/20'
+                  : 'bg-white dark:bg-slate-900 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-slate-800 border border-gray-200 dark:border-slate-800'
+              }`}
+          >
+              <MessageSquare className="w-4 h-4" />
+              <span>{settings.language === 'sw' ? 'SMS Pool & Vifurushi' : 'SMS Pool & Packages'}</span>
+              {smsPoolBalance !== null && (
+                <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ml-1 tabular-nums ${
+                  activeTab === 'SMS'
+                    ? 'bg-white text-[#007AFF]'
+                    : 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300'
+                }`}>
+                  {smsPoolBalance.toLocaleString()}
                 </span>
               )}
           </button>
@@ -4656,6 +4686,13 @@ const VendorPortal: React.FC = () => {
           <VendorAnnouncementTab
               language={settings.language}
               onStatusChange={setIsAnnouncementActive}
+          />
+      )}
+
+      {activeTab === 'SMS' && (
+          <VendorSmsTab
+              language={settings.language}
+              onPoolBalanceChange={setSmsPoolBalance}
           />
       )}
 

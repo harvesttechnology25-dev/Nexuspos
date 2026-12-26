@@ -196,8 +196,10 @@ export const VendorSystemBackupTab: React.FC<VendorSystemBackupTabProps> = ({
   const [needsAuth, setNeedsAuth] = useState(true);
   const [driveToken, setDriveToken] = useState<string | null>(null);
   const [driveUser, setDriveUser] = useState<FirebaseUser | null>(null);
+  const [driveReconnectUser, setDriveReconnectUser] = useState<FirebaseUser | null>(null);
   const [isSigningInDrive, setIsSigningInDrive] = useState(false);
   const [driveAuthNotice, setDriveAuthNotice] = useState<string | null>(null);
+  const forceDriveConsentRef = useRef<boolean>(false);
   const [driveFiles, setDriveFiles] = useState<DriveBackupFile[]>([]);
   const [isLoadingDriveFiles, setIsLoadingDriveFiles] = useState(false);
   const [driveError, setDriveError] = useState<string | null>(null);
@@ -276,6 +278,7 @@ export const VendorSystemBackupTab: React.FC<VendorSystemBackupTabProps> = ({
         if (imgInfo) setDriveImagesInfo(imgInfo);
       } catch (err: any) {
         if (err instanceof DriveInsufficientScopeError) {
+          forceDriveConsentRef.current = true;
           setDriveToken(null);
           setNeedsAuth(true);
           setDriveAuthNotice(
@@ -306,6 +309,7 @@ export const VendorSystemBackupTab: React.FC<VendorSystemBackupTabProps> = ({
     const unsubscribe = initGoogleDriveAuth(
       (signedInUser, accessToken) => {
         setDriveUser(signedInUser);
+        setDriveReconnectUser(signedInUser);
         setDriveToken(accessToken);
         setNeedsAuth(false);
         setIsCheckingAuth(false);
@@ -313,6 +317,14 @@ export const VendorSystemBackupTab: React.FC<VendorSystemBackupTabProps> = ({
       },
       () => {
         setDriveUser(null);
+        setDriveReconnectUser(null);
+        setDriveToken(null);
+        setNeedsAuth(true);
+        setIsCheckingAuth(false);
+      },
+      (rememberedUser) => {
+        setDriveUser(rememberedUser);
+        setDriveReconnectUser(rememberedUser);
         setDriveToken(null);
         setNeedsAuth(true);
         setIsCheckingAuth(false);
@@ -349,9 +361,17 @@ export const VendorSystemBackupTab: React.FC<VendorSystemBackupTabProps> = ({
     setDriveAuthNotice(null);
     setDriveError(null);
     try {
-      const hintEmail = config.googleDriveEmail.trim() || config.email.trim() || undefined;
-      const result = await googleDriveSignIn(hintEmail);
+      const hintEmail =
+        driveReconnectUser?.email ||
+        config.googleDriveEmail.trim() ||
+        config.email.trim() ||
+        undefined;
+      const result = await googleDriveSignIn(hintEmail, {
+        forceConsent: forceDriveConsentRef.current,
+      });
+      forceDriveConsentRef.current = false;
       setDriveUser(result.user);
+      setDriveReconnectUser(result.user);
       setDriveToken(result.accessToken);
       setNeedsAuth(false);
 
@@ -366,6 +386,7 @@ export const VendorSystemBackupTab: React.FC<VendorSystemBackupTabProps> = ({
         }).catch(() => {});
       }
 
+      window.dispatchEvent(new CustomEvent('nexus-drive-backup-config-updated'));
       await fetchDriveFiles(result.accessToken, config.googleDriveFolderName);
       setFeedback({
         type: 'success',
@@ -386,8 +407,14 @@ export const VendorSystemBackupTab: React.FC<VendorSystemBackupTabProps> = ({
     setDriveAuthNotice(null);
     setDriveError(null);
     try {
-      const hintEmail = config.googleDriveEmail.trim() || config.email.trim() || undefined;
-      await googleDriveSignInRedirect(hintEmail);
+      const hintEmail =
+        driveReconnectUser?.email ||
+        config.googleDriveEmail.trim() ||
+        config.email.trim() ||
+        undefined;
+      await googleDriveSignInRedirect(hintEmail, {
+        forceConsent: forceDriveConsentRef.current,
+      });
     } catch (err: any) {
       console.error('Google Drive redirect sign-in error:', err);
       setDriveAuthNotice(formatGoogleDriveAuthError(err, isSw));
@@ -397,15 +424,121 @@ export const VendorSystemBackupTab: React.FC<VendorSystemBackupTabProps> = ({
 
   const handleGoogleDriveSignOut = async () => {
     await googleDriveSignOut();
+    forceDriveConsentRef.current = false;
     setDriveFiles([]);
     setDriveImagesInfo(null);
     setDriveToken(null);
     setDriveUser(null);
+    setDriveReconnectUser(null);
     setNeedsAuth(true);
+    setConfig((prev) => ({ ...prev, googleDriveEmail: '' }));
+    await authFetch('/api/vendor/system-backup/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ googleDriveEmail: '' }),
+    }).catch(() => {});
     setFeedback({
       type: 'success',
       text: isSw ? 'Muunganisho wa Google Drive umeondolewa.' : 'Disconnected from Google Drive.',
     });
+  };
+
+  const handleToggleDriveAutoBackup = async () => {
+    const nextEnabled = !config.googleDriveEnabled;
+    const prevEnabled = config.googleDriveEnabled;
+    setConfig((prev) => ({ ...prev, googleDriveEnabled: nextEnabled }));
+    setIsSavingDriveConfig(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/vendor/system-backup/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          googleDriveEnabled: nextEnabled,
+          googleDriveEmail: (driveUser?.email || driveReconnectUser?.email || config.googleDriveEmail || '').trim(),
+          googleDriveFolderName: config.googleDriveFolderName.trim() || 'NexusPOS Backups',
+          googleDriveIntervalHours: config.googleDriveIntervalHours,
+          googleDriveIncludeSql: config.googleDriveIncludeSql,
+          googleDriveSyncImages: config.googleDriveSyncImages,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || (isSw ? 'Imeshindwa kuhifadhi hali ya Auto-Backup.' : 'Failed to save auto-backup toggle.'));
+      }
+      if (data.config) {
+        const merged = { ...DEFAULT_CONFIG, ...data.config };
+        setConfig(merged);
+        onAutoBackupStatusChange?.(Boolean(merged.enabled || merged.googleDriveEnabled));
+      } else {
+        onAutoBackupStatusChange?.(Boolean(config.enabled || nextEnabled));
+      }
+      window.dispatchEvent(new CustomEvent('nexus-drive-backup-config-updated'));
+      setFeedback({
+        type: 'success',
+        text: isSw
+          ? nextEnabled
+            ? `Google Drive Auto-Backup imewashwa na kuhifadhiwa (kila baada ya saa ${config.googleDriveIntervalHours})!`
+            : 'Google Drive Auto-Backup imezimwa na kuhifadhiwa.'
+          : nextEnabled
+            ? `Google Drive Auto-Backup enabled and saved (every ${config.googleDriveIntervalHours} hour(s))!`
+            : 'Google Drive Auto-Backup disabled and saved.',
+      });
+    } catch (err: any) {
+      setConfig((prev) => ({ ...prev, googleDriveEnabled: prevEnabled }));
+      setFeedback({ type: 'error', text: err?.message || 'Error updating Google Drive auto-backup.' });
+    } finally {
+      setIsSavingDriveConfig(false);
+    }
+  };
+
+  const handleToggleServerAutoBackup = async () => {
+    const nextEnabled = !config.enabled;
+    const prevEnabled = config.enabled;
+    setConfig((prev) => ({ ...prev, enabled: nextEnabled }));
+    setIsSaving(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/vendor/system-backup/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: nextEnabled,
+          email: config.email.trim(),
+          sendEmailOnBackup: config.sendEmailOnBackup,
+          intervalHours: config.intervalHours,
+          retentionCount: config.retentionCount,
+          includeSqlCopy: config.includeSqlCopy,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || (isSw ? 'Imeshindwa kuhifadhi hali ya Seva Auto-Backup.' : 'Failed to save server auto-backup toggle.'));
+      }
+      if (data.config) {
+        const merged = { ...DEFAULT_CONFIG, ...data.config };
+        setConfig(merged);
+        onAutoBackupStatusChange?.(Boolean(merged.enabled || merged.googleDriveEnabled));
+      } else {
+        onAutoBackupStatusChange?.(Boolean(nextEnabled || config.googleDriveEnabled));
+      }
+      if (data.emailChannel) setEmailChannel(data.emailChannel);
+      setFeedback({
+        type: 'success',
+        text: isSw
+          ? nextEnabled
+            ? `Seva Auto-Backup imewashwa na kuhifadhiwa (kila baada ya saa ${config.intervalHours})!`
+            : 'Seva Auto-Backup imezimwa na kuhifadhiwa.'
+          : nextEnabled
+            ? `Server Auto-Backup enabled and saved (every ${config.intervalHours} hour(s))!`
+            : 'Server Auto-Backup disabled and saved.',
+      });
+    } catch (err: any) {
+      setConfig((prev) => ({ ...prev, enabled: prevEnabled }));
+      setFeedback({ type: 'error', text: err?.message || 'Error updating server auto-backup.' });
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleSaveDriveConfig = async (e: React.FormEvent) => {
@@ -1182,117 +1315,166 @@ export const VendorSystemBackupTab: React.FC<VendorSystemBackupTabProps> = ({
               {isSw ? 'Inakagua muunganisho wa Google Drive...' : 'Checking Google Drive connection...'}
             </span>
           </div>
-        ) : needsAuth ? (
-          /* Signed-Out Connect Screen (No Fake/Mocked Data) */
-          <div className="rounded-2xl bg-gradient-to-br from-blue-50/80 via-sky-50/50 to-indigo-50/60 dark:from-slate-800/80 dark:via-slate-800/50 dark:to-blue-950/30 border border-blue-200/70 dark:border-slate-700 p-6 sm:p-8">
-            <div className="max-w-xl mx-auto text-center space-y-5">
-              <div className="w-14 h-14 rounded-2xl bg-white dark:bg-slate-900 shadow-sm border border-blue-100 dark:border-slate-700 flex items-center justify-center mx-auto">
-                <Cloud className="w-7 h-7 text-[#007AFF]" />
-              </div>
-
-              <div className="space-y-1.5">
-                <h4 className="text-lg font-black text-gray-900 dark:text-white">
-                  {isSw ? 'Unganisha Google Drive Yako' : 'Connect Your Google Drive'}
-                </h4>
-                <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-300 leading-relaxed">
-                  {isSw
-                    ? 'Kuunganisha Google Drive kunawezesha Nexus POS kuunda folda ya "NexusPOS Backups", kupakia backup ya database ya mfumo mzima kiotomatiki, kupakua na kurejesha faili za backup moja kwa moja kutoka Drive yako.'
-                    : 'Connecting Google Drive unlocks automatic full-system database backups into your "NexusPOS Backups" folder, plus direct download and one-click restore from Google Drive.'}
-                </p>
-              </div>
-
-              {/* Optional Gmail Hint Input */}
-              <div className="max-w-sm mx-auto text-left space-y-1.5">
-                <label className="block text-xs font-bold text-gray-700 dark:text-gray-300">
-                  {isSw ? 'Email yako ya Google (Gmail)' : 'Your Google Email Address'}
-                </label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="email"
-                    value={config.googleDriveEmail}
-                    onChange={(e) => setConfig((prev) => ({ ...prev, googleDriveEmail: e.target.value }))}
-                    placeholder="mfano@gmail.com"
-                    className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 text-sm text-gray-900 dark:text-white focus:ring-2 focus:ring-[#007AFF] outline-none"
-                  />
+        ) : (
+          <div className="space-y-6">
+            {/* Reconnect / Connect Banner when in-memory token is missing */}
+            {needsAuth && (driveReconnectUser?.email || config.googleDriveEmail.trim() ? (
+              <div className="rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-full bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 font-black text-sm flex items-center justify-center uppercase shrink-0">
+                    {(driveReconnectUser?.email || config.googleDriveEmail || 'G').slice(0, 1)}
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-sm font-extrabold text-gray-900 dark:text-white">
+                      {isSw ? 'Akaunti ya Google Drive imetambuliwa — thibitisha tena kipindi hiki' : 'Google Drive account linked — resume access for this session'}
+                    </div>
+                    <p className="text-xs text-gray-600 dark:text-gray-300">
+                      <span className="font-semibold text-gray-900 dark:text-white">{driveReconnectUser?.email || config.googleDriveEmail}</span>{' '}
+                      {isSw
+                        ? '• Kwa usalama wa kivinjari, token ya Google Drive husafishwa ukurasa ukipakiwa upya. Mipangilio yako ya Auto-Backup imehifadhiwa; bonyeza "Unganisha Tena" kuendelea kupakia/kuona faili.'
+                        : '• For browser security, the live Google Drive access token clears on page refresh. Your Auto-Backup schedule remains saved; click "Reconnect Google Drive" to resume syncing or browsing files.'}
+                    </p>
+                    {driveAuthNotice && (
+                      <p className="text-xs font-semibold text-rose-700 dark:text-rose-300 pt-1">
+                        {driveAuthNotice}
+                      </p>
+                    )}
+                  </div>
                 </div>
-              </div>
-
-              {driveAuthNotice && (
-                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 font-medium">
-                  {driveAuthNotice}
-                </div>
-              )}
-
-              {/* Official-style Sign in with Google Button */}
-              <div className="pt-1 flex flex-col items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={handleGoogleDriveSignIn}
-                  disabled={isSigningInDrive}
-                  className="inline-flex items-center justify-center gap-3 px-6 py-3 rounded-full bg-white hover:bg-gray-50 active:bg-gray-100 text-[#1F1F1F] border border-[#747775]/40 shadow-sm hover:shadow transition-all font-medium text-sm cursor-pointer disabled:opacity-60"
-                >
-                  {isSigningInDrive ? (
-                    <RefreshCw className="w-5 h-5 animate-spin text-[#4285F4]" />
-                  ) : (
-                    <svg
-                      version="1.1"
-                      xmlns="http://www.w3.org/2000/svg"
-                      viewBox="0 0 48 48"
-                      className="w-5 h-5 block shrink-0"
-                    >
-                      <path
-                        fill="#EA4335"
-                        d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                      />
-                      <path
-                        fill="#4285F4"
-                        d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                      />
-                      <path
-                        fill="#FBBC05"
-                        d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                      />
-                      <path
-                        fill="#34A853"
-                        d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                      />
-                      <path fill="none" d="M0 0h48v48H0z" />
-                    </svg>
-                  )}
-                  <span>Sign in with Google</span>
-                </button>
-
-                {typeof window !== 'undefined' && window.self === window.top && (
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={handleGoogleDriveSignInRedirect}
+                    onClick={handleGoogleDriveSignIn}
                     disabled={isSigningInDrive}
-                    className="text-xs font-bold text-[#007AFF] hover:underline disabled:opacity-60 cursor-pointer"
+                    className="px-4 py-2.5 rounded-xl bg-white hover:bg-gray-50 text-[#1F1F1F] border border-gray-300 shadow-sm text-xs sm:text-sm font-bold flex items-center gap-2 cursor-pointer disabled:opacity-60"
                   >
-                    {isSw ? 'Pop-up imezuiwa? Ingia Bila Pop-up (Redirect)' : 'Pop-up blocked? Sign in without Pop-up (Redirect)'}
+                    {isSigningInDrive ? (
+                      <RefreshCw className="w-4 h-4 animate-spin text-[#4285F4]" />
+                    ) : (
+                      <RefreshCw className="w-4 h-4 text-[#007AFF]" />
+                    )}
+                    <span>{isSw ? 'Unganisha Tena Google Drive' : 'Reconnect Google Drive'}</span>
                   </button>
-                )}
-
-                <p className="text-[11px] text-gray-500 dark:text-gray-400 max-w-md">
-                  {isSw
-                    ? 'Kumbuka: Kwenye dirisha la ruhusa la Google, hakikisha umetiki (✓) kiboksi cha Google Drive kabla ya kubonyeza Continue.'
-                    : 'Tip: On Google’s permission screen, make sure to check (✓) the Google Drive access box before clicking Continue.'}
-                </p>
-
-                {config.googleDriveLastSyncAt && (
-                  <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                    {isSw ? 'Sync ya mwisho ya Drive:' : 'Last Drive sync:'} {formatDateTime(config.googleDriveLastSyncAt)}
-                    {config.googleDriveLastSyncFile ? ` (${config.googleDriveLastSyncFile})` : ''}
-                  </p>
-                )}
+                  <button
+                    type="button"
+                    onClick={handleGoogleDriveSignOut}
+                    className="px-3 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-gray-700 dark:text-gray-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>{isSw ? 'Badili' : 'Disconnect'}</span>
+                  </button>
+                </div>
               </div>
-            </div>
-          </div>
-        ) : (
-          /* Authenticated Google Drive Workspace */
-          <div className="space-y-6">
-            {/* Connected Account & Auto-Backup Schedule Form */}
+            ) : (
+              /* Signed-Out Connect Screen (No Fake/Mocked Data) */
+              <div className="rounded-2xl bg-gradient-to-br from-blue-50/80 via-sky-50/50 to-indigo-50/60 dark:from-slate-800/80 dark:via-slate-800/50 dark:to-blue-950/30 border border-blue-200/70 dark:border-slate-700 p-6 sm:p-8">
+                <div className="max-w-xl mx-auto text-center space-y-5">
+                  <div className="w-14 h-14 rounded-2xl bg-white dark:bg-slate-900 shadow-sm border border-blue-100 dark:border-slate-700 flex items-center justify-center mx-auto">
+                    <Cloud className="w-7 h-7 text-[#007AFF]" />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <h4 className="text-lg font-black text-gray-900 dark:text-white">
+                      {isSw ? 'Unganisha Google Drive Yako' : 'Connect Your Google Drive'}
+                    </h4>
+                    <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-300 leading-relaxed">
+                      {isSw
+                        ? 'Kuunganisha Google Drive kunawezesha Nexus POS kuunda folda ya "NexusPOS Backups", kupakia backup ya database ya mfumo mzima kiotomatiki, kupakua na kurejesha faili za backup moja kwa moja kutoka Drive yako.'
+                        : 'Connecting Google Drive unlocks automatic full-system database backups into your "NexusPOS Backups" folder, plus direct download and one-click restore from Google Drive.'}
+                    </p>
+                  </div>
+
+                  {/* Optional Gmail Hint Input */}
+                  <div className="max-w-sm mx-auto text-left space-y-1.5">
+                    <label className="block text-xs font-bold text-gray-700 dark:text-gray-300">
+                      {isSw ? 'Email yako ya Google (Gmail)' : 'Your Google Email Address'}
+                    </label>
+                    <div className="relative">
+                      <Mail className="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="email"
+                        value={config.googleDriveEmail}
+                        onChange={(e) => setConfig((prev) => ({ ...prev, googleDriveEmail: e.target.value }))}
+                        placeholder="mfano@gmail.com"
+                        className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 text-sm text-gray-900 dark:text-white focus:ring-2 focus:ring-[#007AFF] outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {driveAuthNotice && (
+                    <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 font-medium">
+                      {driveAuthNotice}
+                    </div>
+                  )}
+
+                  {/* Official-style Sign in with Google Button */}
+                  <div className="pt-1 flex flex-col items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={handleGoogleDriveSignIn}
+                      disabled={isSigningInDrive}
+                      className="inline-flex items-center justify-center gap-3 px-6 py-3 rounded-full bg-white hover:bg-gray-50 active:bg-gray-100 text-[#1F1F1F] border border-[#747775]/40 shadow-sm hover:shadow transition-all font-medium text-sm cursor-pointer disabled:opacity-60"
+                    >
+                      {isSigningInDrive ? (
+                        <RefreshCw className="w-5 h-5 animate-spin text-[#4285F4]" />
+                      ) : (
+                        <svg
+                          version="1.1"
+                          xmlns="http://www.w3.org/2000/svg"
+                          viewBox="0 0 48 48"
+                          className="w-5 h-5 block shrink-0"
+                        >
+                          <path
+                            fill="#EA4335"
+                            d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                          />
+                          <path
+                            fill="#4285F4"
+                            d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                          />
+                          <path
+                            fill="#FBBC05"
+                            d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                          />
+                          <path
+                            fill="#34A853"
+                            d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                          />
+                          <path fill="none" d="M0 0h48v48H0z" />
+                        </svg>
+                      )}
+                      <span>Sign in with Google</span>
+                    </button>
+
+                    {typeof window !== 'undefined' && window.self === window.top && (
+                      <button
+                        type="button"
+                        onClick={handleGoogleDriveSignInRedirect}
+                        disabled={isSigningInDrive}
+                        className="text-xs font-bold text-[#007AFF] hover:underline disabled:opacity-60 cursor-pointer"
+                      >
+                        {isSw ? 'Pop-up imezuiwa? Ingia Bila Pop-up (Redirect)' : 'Pop-up blocked? Sign in without Pop-up (Redirect)'}
+                      </button>
+                    )}
+
+                    <p className="text-[11px] text-gray-500 dark:text-gray-400 max-w-md">
+                      {isSw
+                        ? 'Kumbuka: Kwenye dirisha la ruhusa la Google, hakikisha umetiki (✓) kiboksi cha Google Drive kabla ya kubonyeza Continue.'
+                        : 'Tip: On Google’s permission screen, make sure to check (✓) the Google Drive access box before clicking Continue.'}
+                    </p>
+
+                    {config.googleDriveLastSyncAt && (
+                      <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                        {isSw ? 'Sync ya mwisho ya Drive:' : 'Last Drive sync:'} {formatDateTime(config.googleDriveLastSyncAt)}
+                        {config.googleDriveLastSyncFile ? ` (${config.googleDriveLastSyncFile})` : ''}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+
+            {/* Connected Account & Auto-Backup Schedule Form (Always visible so saved state persists across refresh) */}
             <form
               onSubmit={handleSaveDriveConfig}
               className="p-5 rounded-2xl bg-sky-50/60 dark:bg-slate-800/60 border border-sky-200/70 dark:border-slate-700 space-y-5"
@@ -1300,28 +1482,29 @@ export const VendorSystemBackupTab: React.FC<VendorSystemBackupTabProps> = ({
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 rounded-full bg-[#007AFF] text-white font-black text-sm flex items-center justify-center uppercase shrink-0">
-                    {(driveUser?.email || 'G').slice(0, 1)}
+                    {(driveUser?.email || driveReconnectUser?.email || config.googleDriveEmail || 'G').slice(0, 1)}
                   </div>
                   <div>
                     <div className="text-sm font-extrabold text-gray-900 dark:text-white">
-                      {driveUser?.displayName || 'Google Drive Account'}
+                      {driveUser?.displayName || driveReconnectUser?.displayName || 'Google Drive Account'}
                     </div>
                     <div className="text-xs text-gray-600 dark:text-gray-300 font-medium">
-                      {driveUser?.email || config.googleDriveEmail}
+                      {driveUser?.email || driveReconnectUser?.email || config.googleDriveEmail || (isSw ? 'Haijaunganishwa bado' : 'Not connected yet')}
                     </div>
                   </div>
                 </div>
 
                 <button
                   type="button"
-                  onClick={() => setConfig((prev) => ({ ...prev, googleDriveEnabled: !prev.googleDriveEnabled }))}
-                  className={`px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer border ${
+                  disabled={isSavingDriveConfig}
+                  onClick={handleToggleDriveAutoBackup}
+                  className={`px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer border disabled:opacity-60 ${
                     config.googleDriveEnabled
                       ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
                       : 'bg-white dark:bg-slate-900 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-slate-700'
                   }`}
                 >
-                  <Power className="w-3.5 h-3.5" />
+                  {isSavingDriveConfig ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Power className="w-3.5 h-3.5" />}
                   <span>
                     {config.googleDriveEnabled
                       ? isSw
@@ -1417,6 +1600,9 @@ export const VendorSystemBackupTab: React.FC<VendorSystemBackupTabProps> = ({
               )}
             </form>
 
+            {/* Google Drive Product Images & Live Files (shown once authenticated with live token) */}
+            {!needsAuth && driveToken && (
+            <>
             {/* Google Drive Product Images Subfolder Bar */}
             <div className="p-4 rounded-2xl bg-pink-50/70 dark:bg-pink-950/20 border border-pink-200/70 dark:border-pink-900/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-3">
@@ -1579,6 +1765,8 @@ export const VendorSystemBackupTab: React.FC<VendorSystemBackupTabProps> = ({
                 </div>
               )}
             </div>
+            </>
+            )}
           </div>
         )}
       </div>
@@ -1731,14 +1919,15 @@ export const VendorSystemBackupTab: React.FC<VendorSystemBackupTabProps> = ({
 
           <button
             type="button"
-            onClick={() => setConfig((prev) => ({ ...prev, enabled: !prev.enabled }))}
-            className={`px-4 py-2.5 rounded-2xl font-bold text-xs sm:text-sm flex items-center gap-2 transition-all cursor-pointer border ${
+            disabled={isSaving}
+            onClick={handleToggleServerAutoBackup}
+            className={`px-4 py-2.5 rounded-2xl font-bold text-xs sm:text-sm flex items-center gap-2 transition-all cursor-pointer border disabled:opacity-60 ${
               config.enabled
                 ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
                 : 'bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-slate-700'
             }`}
           >
-            <Power className="w-4 h-4" />
+            {isSaving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Power className="w-4 h-4" />}
             <span>
               {config.enabled
                 ? isSw

@@ -33,6 +33,7 @@ function loadEnvFile(envPath = path.join(process.cwd(), ".env")): void {
 loadEnvFile();
 import crypto from "crypto";
 import compression from "compression";
+import * as webpush from "web-push";
 import nodemailer from "nodemailer";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
@@ -65,6 +66,7 @@ import {
   generateFullSystemSQLDump,
   parseFullSystemSQLDump
 } from "./server/mysql.ts";
+import { validateStrongPassword } from "./utils/passwordPolicy.ts";
 import {
   MemoryCache,
   createRateLimiter,
@@ -126,6 +128,12 @@ async function startServer() {
   app.use("/api/analyze", apiSensitiveLimiter);
   app.use("/api/database/reset", apiSensitiveLimiter);
   app.use("/api/database/import-sql", apiSensitiveLimiter);
+  app.use("/api/vendor/sms/config", apiSensitiveLimiter);
+  app.use("/api/vendor/sms/pool/topup", apiSensitiveLimiter);
+  app.use("/api/vendor/sms/allocate", apiSensitiveLimiter);
+  app.use("/api/vendor/sms/test", apiSensitiveLimiter);
+  app.use("/api/sms/purchase/initiate", apiSensitiveLimiter);
+  app.use("/api/sms/send", apiSensitiveLimiter);
 
   // Security Headers & HTTPS Enforcement Middleware
   app.use((req, res, next) => {
@@ -332,22 +340,30 @@ async function startServer() {
 
   app.use("/api", (req: express.Request, _res, next) => {
     const authHeader = String(req.headers.authorization || "");
+    let resolvedUser: AuthTokenPayload | null = null;
+    let resolvedMethod: "bearer" | "cookie" | null = null;
+
     if (authHeader.toLowerCase().startsWith("bearer ")) {
       const rawToken = authHeader.slice(7).trim();
-      (req as any).authUser = verifySessionToken(rawToken);
-      (req as any).authMethod = "bearer";
-    } else {
+      const verifiedBearer = verifySessionToken(rawToken);
+      if (verifiedBearer) {
+        resolvedUser = verifiedBearer;
+        resolvedMethod = "bearer";
+      }
+    }
+
+    if (!resolvedUser) {
       const cookieToken = readSessionCookie(req);
       const verifiedCookie = cookieToken ? verifySessionToken(cookieToken) : null;
       const isMutating = !["GET", "HEAD", "OPTIONS"].includes(req.method.toUpperCase());
       if (verifiedCookie && (!isMutating || hasValidCookieCsrf(req))) {
-        (req as any).authUser = verifiedCookie;
-        (req as any).authMethod = "cookie";
-      } else {
-        (req as any).authUser = null;
-        (req as any).authMethod = null;
+        resolvedUser = verifiedCookie;
+        resolvedMethod = "cookie";
       }
     }
+
+    (req as any).authUser = resolvedUser;
+    (req as any).authMethod = resolvedMethod;
     next();
   });
 
@@ -481,6 +497,7 @@ async function startServer() {
         const realTenantUserIds = new Set<string>();
         const realTenantUserKeys = new Set<string>();
         const realTenantStoreNames = new Set<string>();
+        const realTenantBranchIds = new Set<string>();
 
         for (const part of nonDefaultPartitions) {
           try {
@@ -489,6 +506,13 @@ async function startServer() {
             const sName = String(store?.settings?.storeName || "").trim().toLowerCase();
             if (sName && sName !== "nexus pos" && sName !== "nexus retail pos") {
               realTenantStoreNames.add(sName);
+            }
+            const tenantBranches: any[] = Array.isArray(store?.settings?.branches) ? store.settings.branches : [];
+            for (const b of tenantBranches) {
+              const bid = String(b?.id || "").trim();
+              if (bid && bid !== "branch_main") {
+                realTenantBranchIds.add(bid);
+              }
             }
             const usersList: any[] = Array.isArray(store.users) ? store.users : [];
             for (const u of usersList) {
@@ -508,7 +532,7 @@ async function startServer() {
           } catch {}
         }
 
-        if (realTenantUserIds.size === 0 && realTenantUserKeys.size === 0) return;
+        if (realTenantUserIds.size === 0 && realTenantUserKeys.size === 0 && realTenantBranchIds.size === 0) return;
 
         const defaultPartitions = allPartitions.filter((p) => p.tenantId === DEFAULT_TENANT_ID);
         for (const defPart of defaultPartitions) {
@@ -516,6 +540,7 @@ async function startServer() {
             const defStore = await loadAuthoritativePartitionStoreForWrite(defPart.businessType, DEFAULT_TENANT_ID);
             if (!defStore || typeof defStore !== "object") continue;
             const defUsers: any[] = Array.isArray(defStore.users) ? defStore.users : [];
+            const defBranches: any[] = Array.isArray(defStore?.settings?.branches) ? defStore.settings.branches : [];
             const defStoreName = String(defStore?.settings?.storeName || "").trim().toLowerCase();
 
             const removedIds: string[] = [];
@@ -546,13 +571,34 @@ async function startServer() {
               return true;
             });
 
+            let removedBranchCount = 0;
+            const cleanedBranches = defBranches.filter((b: any) => {
+              if (!b || typeof b !== "object" || !b.id) return false;
+              const bid = String(b.id).trim();
+              const explicitBranchTenant = typeof b.tenantId === "string" ? b.tenantId.trim() : "";
+              const hasForeignBranchTenant = Boolean(explicitBranchTenant && explicitBranchTenant !== DEFAULT_TENANT_ID);
+              const matchesRealTenantBranch = Boolean(bid !== "branch_main" && realTenantBranchIds.has(bid));
+              if (hasForeignBranchTenant || matchesRealTenantBranch) {
+                removedBranchCount++;
+                return false;
+              }
+              return true;
+            });
+
             const storeNameLeaked = Boolean(
               removedIds.length > 0 &&
               defStoreName &&
               realTenantStoreNames.has(defStoreName)
             );
 
-            if (removedIds.length === 0 && !storeNameLeaked) continue;
+            if (removedIds.length === 0 && removedBranchCount === 0 && !storeNameLeaked) continue;
+
+            const nextDefBranches = removedBranchCount > 0 ? cleanedBranches : defBranches;
+            const curActiveBranchId = String(defStore?.settings?.activeBranchId || "").trim();
+            const nextDefActiveBranchId =
+              nextDefBranches.length > 0 && !nextDefBranches.some((b: any) => b?.id === curActiveBranchId)
+                ? nextDefBranches[0].id
+                : curActiveBranchId;
 
             const updatedDefStore = {
               ...defStore,
@@ -560,6 +606,7 @@ async function startServer() {
               settings: {
                 ...(defStore.settings || {}),
                 tenantId: DEFAULT_TENANT_ID,
+                ...(removedBranchCount > 0 ? { branches: nextDefBranches, activeBranchId: nextDefActiveBranchId } : {}),
                 ...(storeNameLeaked ? { storeName: "Nexus POS" } : {}),
               },
             };
@@ -586,9 +633,152 @@ async function startServer() {
             }
 
             console.log(
-              `[TenantIsolation] Cleaned ${removedIds.length} leaked tenant user(s) from default/${defPart.businessType}.`
+              `[TenantIsolation] Cleaned ${removedIds.length} leaked user(s) and ${removedBranchCount} leaked branch(es) from default/${defPart.businessType}.`
             );
           } catch {}
+        }
+
+        // Also repair any non-default tenant's legacy branch_main that accidentally inherited another tenant's or default placeholder info
+        const normVal = (v: any) => String(v || "").trim().toLowerCase();
+        const placeholderPhones = new Set(["+255 754 000 000", "0754000000", "255754000000"]);
+        const placeholderEmails = new Set(["hq@nexuspos.co.tz", "contact@nexuspos.com"]);
+        const placeholderAddrs = new Set(["kariakoo, dar es salaam", "dar es salaam, tanzania", "tanzania"]);
+        const placeholderManagers = new Set(["meneja mkuu"]);
+
+        const branchProfileOwners = new Map<string, { addresses: Set<string>; phones: Set<string>; emails: Set<string>; managers: Set<string> }>();
+        const tenantStoresMeta: Array<{ part: TenantPartitionEntry; store: any }> = [];
+        for (const part of allPartitions) {
+          try {
+            const store = await loadCachedPartitionStore(part.businessType, part.tenantId);
+            if (!store || typeof store !== "object") continue;
+            tenantStoresMeta.push({ part, store });
+            const st = store.settings && typeof store.settings === "object" ? store.settings : {};
+            const ownerAdmin = Array.isArray(store.users)
+              ? store.users.find((u: any) => u && String(u.role || "").toUpperCase() === "ADMIN" && String(u.username || "").toLowerCase() !== "vendor")
+              : null;
+            const entry = branchProfileOwners.get(part.tenantId) || {
+              addresses: new Set<string>(),
+              phones: new Set<string>(),
+              emails: new Set<string>(),
+              managers: new Set<string>(),
+            };
+            const ownAddr = normVal(st.storeAddress || ownerAdmin?.address);
+            const ownPhone = normVal(st.storePhone || ownerAdmin?.phone);
+            const ownEmail = normVal(st.storeEmail || ownerAdmin?.email);
+            const ownMgr = normVal(ownerAdmin?.name || ownerAdmin?.username);
+            if (ownAddr) entry.addresses.add(ownAddr);
+            if (ownPhone) entry.phones.add(ownPhone);
+            if (ownEmail) entry.emails.add(ownEmail);
+            if (ownMgr) entry.managers.add(ownMgr);
+            branchProfileOwners.set(part.tenantId, entry);
+          } catch {}
+        }
+
+        const isForeignField = (val: string, myTenantId: string, kind: "addresses" | "phones" | "emails" | "managers") => {
+          if (!val) return false;
+          for (const [otherTenant, sets] of branchProfileOwners.entries()) {
+            if (otherTenant === myTenantId) continue;
+            if (sets[kind].has(val)) return true;
+          }
+          return false;
+        };
+
+        for (const { part, store } of tenantStoresMeta) {
+          if (part.tenantId === DEFAULT_TENANT_ID) continue;
+          const st = store.settings && typeof store.settings === "object" ? store.settings : {};
+          const rawBranches: any[] = Array.isArray(st.branches) ? st.branches : [];
+          if (rawBranches.length === 0) continue;
+          const ownerAdmin = Array.isArray(store.users)
+            ? store.users.find((u: any) => u && String(u.role || "").toUpperCase() === "ADMIN" && String(u.username || "").toLowerCase() !== "vendor")
+            : null;
+          const ownStoreName = String(st.storeName || ownerAdmin?.businessName || "").trim();
+          const ownPhone = String(st.storePhone || ownerAdmin?.phone || "").trim();
+          const ownEmail = String(st.storeEmail || ownerAdmin?.email || "").trim();
+          const ownAddr = String(st.storeAddress || ownerAdmin?.address || "").trim();
+          const ownMgr = String(ownerAdmin?.name || ownerAdmin?.username || "").trim();
+
+          let changed = false;
+          const repairedBranchesRaw = rawBranches.map((b: any) => {
+            if (!b || typeof b !== "object" || !b.isMain || b.id !== "branch_main") return b;
+            let nextB = { ...b, tenantId: part.tenantId };
+            const curAddr = normVal(b.address);
+            const curPhone = normVal(b.phone);
+            const curEmail = normVal(b.email);
+            const curMgr = normVal(b.managerName);
+
+            if (ownAddr && curAddr !== normVal(ownAddr) && (placeholderAddrs.has(curAddr) || isForeignField(curAddr, part.tenantId, "addresses"))) {
+              nextB.address = ownAddr;
+              changed = true;
+            }
+            if (ownPhone && curPhone !== normVal(ownPhone) && (placeholderPhones.has(curPhone) || isForeignField(curPhone, part.tenantId, "phones"))) {
+              nextB.phone = ownPhone;
+              changed = true;
+            }
+            if (ownEmail && curEmail !== normVal(ownEmail) && (placeholderEmails.has(curEmail) || isForeignField(curEmail, part.tenantId, "emails"))) {
+              nextB.email = ownEmail;
+              changed = true;
+            }
+            if (ownMgr && curMgr !== normVal(ownMgr) && (placeholderManagers.has(curMgr) || isForeignField(curMgr, part.tenantId, "managers"))) {
+              nextB.managerName = ownMgr;
+              changed = true;
+            }
+            if (ownStoreName && (!b.name || b.name === "Tawi Kuu (Headquarters)" || b.name === "Main Branch")) {
+              nextB.name = `${ownStoreName} (Tawi Kuu)`;
+              changed = true;
+            }
+            return nextB;
+          });
+
+          const recovery = recoverBranchesFromStoreData(
+            repairedBranchesRaw,
+            store,
+            part.tenantId,
+            ownerAdmin,
+            st
+          );
+          if (recovery.repaired) {
+            changed = true;
+          }
+
+          let nextLogs = store.logs;
+          const survivingMain = recovery.branches.find((b: any) => b?.isMain) || recovery.branches[0];
+          const hasLegacyMainBranch = recovery.branches.some((b: any) => b?.id === "branch_main");
+          if (!hasLegacyMainBranch && survivingMain && Array.isArray(store.logs)) {
+            let logsChanged = false;
+            nextLogs = store.logs.map((entry: any) => {
+              if (entry && entry.branchId === "branch_main") {
+                logsChanged = true;
+                return { ...entry, branchId: survivingMain.id, branchName: survivingMain.name };
+              }
+              return entry;
+            });
+            if (logsChanged) {
+              changed = true;
+            }
+          }
+
+          if (changed) {
+            const nextActiveBranchId = recovery.branches.some((b: any) => b?.id === st.activeBranchId)
+              ? st.activeBranchId
+              : (survivingMain?.id || st.activeBranchId);
+            const updatedStore = {
+              ...store,
+              ...(nextLogs !== undefined ? { logs: nextLogs } : {}),
+              settings: {
+                ...st,
+                tenantId: part.tenantId,
+                branches: recovery.branches,
+                ...(nextActiveBranchId ? { activeBranchId: nextActiveBranchId } : {}),
+              },
+            };
+            const sanitizedTenant = sanitizeServerStore(updatedStore, part.businessType, part.tenantId);
+            storeCache.set(`store:${part.tenantId}:${part.businessType}`, sanitizedTenant, 30000);
+            await Promise.all([
+              writePartitionFileAtomic(part.businessType, part.tenantId, sanitizedTenant),
+              isMySQLConnected() ? saveStoreSnapshotToMySQL(sanitizedTenant, part.businessType, part.tenantId).catch(() => false) : Promise.resolve(false),
+            ]);
+            console.log(`[TenantIsolation] Repaired/recovered branches for ${part.tenantId}/${part.businessType}.`);
+          }
         }
       } finally {
         cleanupLeakedDefaultPromise = null;
@@ -601,14 +791,32 @@ async function startServer() {
     return `${prefix}_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
   }
 
-  let clients: express.Response[] = [];
+  interface SseClientEntry {
+    res: express.Response;
+    tenantId: string | null;
+    isVendor: boolean;
+  }
+
+  let clients: SseClientEntry[] = [];
 
   function broadcastUpdate(payload: Record<string, any>) {
     const message = `data: ${JSON.stringify(payload)}\n\n`;
-    const deadClients: express.Response[] = [];
+    const eventType = String(payload.type || "");
+    const targetTenant = typeof payload.tenantId === "string" && payload.tenantId.trim() ? payload.tenantId.trim() : null;
+    const isStrictlyPrivateSaleEvent = eventType === "sale_created";
+    const deadClients: SseClientEntry[] = [];
     for (const client of clients) {
+      if (isStrictlyPrivateSaleEvent) {
+        if (!targetTenant || !client.tenantId || client.tenantId !== targetTenant) {
+          continue;
+        }
+      } else if (eventType === "store_updated" && targetTenant) {
+        if (client.tenantId && !client.isVendor && client.tenantId !== targetTenant) {
+          continue;
+        }
+      }
       try {
-        client.write(message);
+        client.res.write(message);
       } catch {
         deadClients.push(client);
       }
@@ -617,6 +825,364 @@ async function startServer() {
       clients = clients.filter((c) => !deadClients.includes(c));
     }
   }
+
+  function detectAndBroadcastNewSales(params: {
+    prevSales: any;
+    nextSales: any;
+    tenantId: string;
+    businessType: string;
+    currency?: string;
+    sourceClientId?: string;
+  }) {
+    const nextList = Array.isArray(params.nextSales) ? params.nextSales : [];
+    if (nextList.length === 0) return;
+    const prevList = Array.isArray(params.prevSales) ? params.prevSales : [];
+    const prevStatusById = new Map<string, string>();
+    for (const ps of prevList) {
+      if (ps && typeof ps === "object" && ps.id !== undefined && ps.id !== null) {
+        prevStatusById.set(String(ps.id), String(ps.status || "COMPLETED").toUpperCase());
+      }
+    }
+
+    const newlyCompleted: any[] = [];
+    for (const s of nextList) {
+      if (!s || typeof s !== "object" || !s.id) continue;
+      const id = String(s.id);
+      const status = String(s.status || "COMPLETED").toUpperCase();
+      if (status === "PENDING") continue;
+      const prevStatus = prevStatusById.get(id);
+      if (prevStatus === undefined || prevStatus === "PENDING") {
+        newlyCompleted.push(s);
+      }
+    }
+
+    // Cap burst broadcasts during huge initial imports so we never spam a phone/desktop
+    const toEmit = newlyCompleted.slice(0, 5);
+    for (const s of toEmit) {
+      const saleSummary = {
+        id: String(s.id),
+        totalAmount: Number(s.totalAmount || 0),
+        currency: params.currency || "TZS",
+        paymentMethod: String(s.paymentMethod || ""),
+        status: String(s.status || "COMPLETED"),
+        branchId: String(s.branchId || ""),
+        branchName: String(s.branchName || ""),
+        cashierName: String(s.cashierName || ""),
+        itemCount: Array.isArray(s.items) ? s.items.length : 0,
+        date: s.date || new Date().toISOString(),
+      };
+
+      broadcastUpdate({
+        type: "sale_created",
+        tenantId: params.tenantId,
+        businessType: params.businessType,
+        sourceClientId: params.sourceClientId,
+        sale: saleSummary,
+      });
+
+      const formattedAmount = `${saleSummary.currency} ${Math.round(saleSummary.totalAmount).toLocaleString()}`;
+      const details: string[] = [];
+      if (saleSummary.branchName) details.push(saleSummary.branchName);
+      if (saleSummary.cashierName) details.push(saleSummary.cashierName);
+      if (saleSummary.paymentMethod) details.push(saleSummary.paymentMethod);
+      if (saleSummary.itemCount > 0) details.push(`Bidhaa ${saleSummary.itemCount}`);
+
+      void sendWebPushToTenant(params.tenantId, {
+        title: `Mauzo Mapya! — ${formattedAmount}`,
+        body: details.length > 0 ? details.join(" • ") : "Muamala mpya umekamilika.",
+        icon: "/pwa-192x192.png",
+        badge: "/pwa-192x192.png",
+        tag: `nexus-sale-${saleSummary.id}`,
+        url: "/",
+        sale: saleSummary,
+      });
+    }
+  }
+
+  // ==========================================
+  // Web Push (VAPID) Multi-Device Sale Alerts
+  // ==========================================
+  interface StoredPushSubscription {
+    endpoint: string;
+    keys: {
+      p256dh: string;
+      auth: string;
+    };
+    userId: string;
+    username: string;
+    role: string;
+    tenantId: string;
+    deviceLabel: string;
+    language: string;
+    updatedAt: string;
+  }
+
+  const MAX_PUSH_DEVICES_PER_TENANT = 50;
+
+  function resolveVapidConfig(): { publicKey: string; privateKey: string; subject: string } {
+    const subject = String(process.env.VAPID_SUBJECT || "mailto:support@nexuspos.co.tz").trim();
+    const envPub = String(process.env.VAPID_PUBLIC_KEY || "").trim();
+    const envPriv = String(process.env.VAPID_PRIVATE_KEY || "").trim();
+    if (envPub && envPriv) {
+      return { publicKey: envPub, privateKey: envPriv, subject };
+    }
+
+    const vapidFile = path.join(process.cwd(), ".vapid_keys.json");
+    try {
+      if (fs.existsSync(vapidFile)) {
+        const parsed = JSON.parse(fs.readFileSync(vapidFile, "utf-8"));
+        if (parsed?.publicKey && parsed?.privateKey) {
+          return {
+            publicKey: String(parsed.publicKey),
+            privateKey: String(parsed.privateKey),
+            subject: String(parsed.subject || subject),
+          };
+        }
+      }
+      const generated = webpush.generateVAPIDKeys();
+      fs.writeFileSync(
+        vapidFile,
+        JSON.stringify({ publicKey: generated.publicKey, privateKey: generated.privateKey, subject }, null, 2),
+        { mode: 0o600 }
+      );
+      return { publicKey: generated.publicKey, privateKey: generated.privateKey, subject };
+    } catch {
+      const ephemeral = webpush.generateVAPIDKeys();
+      return { publicKey: ephemeral.publicKey, privateKey: ephemeral.privateKey, subject };
+    }
+  }
+
+  const VAPID_CONFIG = resolveVapidConfig();
+  let webPushReady = false;
+  try {
+    webpush.setVapidDetails(VAPID_CONFIG.subject, VAPID_CONFIG.publicKey, VAPID_CONFIG.privateKey);
+    webPushReady = true;
+  } catch (err: any) {
+    console.warn("[WebPush] VAPID initialization failed:", err?.message || err);
+  }
+
+  function isValidPushEndpoint(endpoint: string): boolean {
+    try {
+      const parsed = new URL(endpoint);
+      if (parsed.protocol !== "https:") return false;
+      const host = parsed.hostname.toLowerCase();
+      if (!host || host === "localhost" || host === "127.0.0.1" || host === "::1" || host.endsWith(".local")) {
+        return false;
+      }
+      if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(host)) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function getPushSubsFilePath(tenantId: string): string {
+    const safeTenant = validateTenantId(tenantId, DEFAULT_TENANT_ID);
+    if (safeTenant === DEFAULT_TENANT_ID) {
+      return path.join(process.cwd(), "push_subscriptions.json");
+    }
+    return resolveConfinedFilePath(resolveConfinedTenantDir(safeTenant), "push_subscriptions.json");
+  }
+
+  async function loadTenantPushSubscriptions(tenantId: string): Promise<StoredPushSubscription[]> {
+    const filePath = getPushSubsFilePath(tenantId);
+    try {
+      if (!fs.existsSync(filePath)) return [];
+      const raw = await fs.promises.readFile(filePath, "utf-8");
+      if (!raw.trim()) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async function saveTenantPushSubscriptions(tenantId: string, subs: StoredPushSubscription[]): Promise<void> {
+    const filePath = getPushSubsFilePath(tenantId);
+    await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+    await writeJsonAtomic(filePath, subs.slice(0, MAX_PUSH_DEVICES_PER_TENANT));
+  }
+
+  async function sendWebPushToTenant(
+    tenantId: string,
+    payload: {
+      title: string;
+      body: string;
+      icon?: string;
+      badge?: string;
+      tag?: string;
+      url?: string;
+      sale?: Record<string, any>;
+    }
+  ): Promise<{ sent: number; removed: number; total: number }> {
+    if (!webPushReady) return { sent: 0, removed: 0, total: 0 };
+    const safeTenant = validateTenantId(tenantId, DEFAULT_TENANT_ID);
+    const subs = await loadTenantPushSubscriptions(safeTenant);
+    if (subs.length === 0) return { sent: 0, removed: 0, total: 0 };
+
+    const serialized = JSON.stringify(payload);
+    const deadEndpoints = new Set<string>();
+    let sent = 0;
+
+    await Promise.allSettled(
+      subs.map(async (sub) => {
+        try {
+          await webpush.sendNotification(
+            {
+              endpoint: sub.endpoint,
+              keys: sub.keys,
+            },
+            serialized,
+            { TTL: 3600, urgency: "high" }
+          );
+          sent += 1;
+        } catch (err: any) {
+          const status = Number(err?.statusCode || 0);
+          if (status === 404 || status === 410) {
+            deadEndpoints.add(sub.endpoint);
+          }
+        }
+      })
+    );
+
+    if (deadEndpoints.size > 0) {
+      const remaining = subs.filter((s) => !deadEndpoints.has(s.endpoint));
+      await saveTenantPushSubscriptions(safeTenant, remaining).catch(() => {});
+    }
+
+    return { sent, removed: deadEndpoints.size, total: subs.length - deadEndpoints.size };
+  }
+
+  app.get("/api/push/public-key", (req, res) => {
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    res.setHeader("Content-Type", "application/json");
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      enabled: webPushReady,
+      publicKey: VAPID_CONFIG.publicKey,
+    });
+  });
+
+  app.get("/api/push/status", async (req, res) => {
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    const tenantId = validateTenantId(authUser.tenantId, DEFAULT_TENANT_ID);
+    const subs = await loadTenantPushSubscriptions(tenantId);
+    res.setHeader("Content-Type", "application/json");
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      enabled: webPushReady,
+      deviceCount: subs.length,
+      devices: subs.map((s) => ({
+        id: crypto.createHash("sha256").update(s.endpoint).digest("hex").slice(0, 12),
+        deviceLabel: s.deviceLabel || "Device",
+        username: s.username,
+        role: s.role,
+        updatedAt: s.updatedAt,
+      })),
+    });
+  });
+
+  app.post("/api/push/subscribe", apiWriteLimiter, async (req, res) => {
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    const tenantId = validateTenantId(authUser.tenantId, DEFAULT_TENANT_ID);
+
+    const sub = req.body?.subscription;
+    const endpoint = typeof sub?.endpoint === "string" ? sub.endpoint.trim() : "";
+    const p256dh = typeof sub?.keys?.p256dh === "string" ? sub.keys.p256dh.trim() : "";
+    const auth = typeof sub?.keys?.auth === "string" ? sub.keys.auth.trim() : "";
+    if (!endpoint || !p256dh || !auth || !isValidPushEndpoint(endpoint)) {
+      return res.status(400).json({ error: "Invalid push subscription payload." });
+    }
+
+    const deviceLabel = String(req.body?.deviceLabel || "Device").trim().slice(0, 60);
+    const language = req.body?.language === "en" ? "en" : "sw";
+
+    const existing = await loadTenantPushSubscriptions(tenantId);
+    const nowIso = new Date().toISOString();
+    const record: StoredPushSubscription = {
+      endpoint,
+      keys: { p256dh, auth },
+      userId: String(authUser.userId || ""),
+      username: String(authUser.username || ""),
+      role: String(authUser.role || "USER"),
+      tenantId,
+      deviceLabel,
+      language,
+      updatedAt: nowIso,
+    };
+
+    const next = [record, ...existing.filter((s) => s.endpoint !== endpoint)].slice(0, MAX_PUSH_DEVICES_PER_TENANT);
+    await saveTenantPushSubscriptions(tenantId, next);
+
+    res.setHeader("Content-Type", "application/json");
+    res.json({ success: true, deviceCount: next.length });
+  });
+
+  app.post("/api/push/unsubscribe", apiWriteLimiter, async (req, res) => {
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    const tenantId = validateTenantId(authUser.tenantId, DEFAULT_TENANT_ID);
+    const endpoint = typeof req.body?.endpoint === "string" ? req.body.endpoint.trim() : "";
+    if (!endpoint) {
+      return res.status(400).json({ error: "Missing subscription endpoint." });
+    }
+    const existing = await loadTenantPushSubscriptions(tenantId);
+    const next = existing.filter((s) => s.endpoint !== endpoint);
+    if (next.length !== existing.length) {
+      await saveTenantPushSubscriptions(tenantId, next);
+    }
+    res.setHeader("Content-Type", "application/json");
+    res.json({ success: true, deviceCount: next.length });
+  });
+
+  app.post("/api/push/test", apiWriteLimiter, async (req, res) => {
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    const tenantId = validateTenantId(authUser.tenantId, DEFAULT_TENANT_ID);
+    const sw = req.body?.language !== "en";
+    const storeName = String(req.body?.storeName || "Nexus POS").trim().slice(0, 60);
+    const testSale = {
+      id: `test_${Date.now()}`,
+      totalAmount: 45000,
+      currency: "TZS",
+      paymentMethod: "CASH",
+      status: "COMPLETED",
+      branchName: storeName,
+      cashierName: authUser.username || "Admin",
+      itemCount: 3,
+      date: new Date().toISOString(),
+      isTest: true,
+    };
+
+    const result = await sendWebPushToTenant(tenantId, {
+      title: sw ? "Jaribio la Mauzo — TZS 45,000" : "Test Sale Alert — TZS 45,000",
+      body: `${storeName} • ${testSale.cashierName} • CASH`,
+      icon: "/pwa-192x192.png",
+      badge: "/pwa-192x192.png",
+      tag: `nexus-sale-${testSale.id}`,
+      url: "/",
+      sale: testSale,
+    });
+
+    broadcastUpdate({
+      type: "sale_created",
+      tenantId,
+      sale: testSale,
+    });
+
+    res.setHeader("Content-Type", "application/json");
+    res.json({
+      success: true,
+      sent: result.sent,
+      removed: result.removed,
+      deviceCount: result.total,
+    });
+  });
 
   // Health & performance telemetry endpoint
   app.get("/api/health", (req, res) => {
@@ -1138,6 +1704,48 @@ async function startServer() {
           .map((bt: any) => ({ ...bt, businessType: bType, tenantId: safeTenant }))
       : [];
 
+    const existingSettings = data.settings && typeof data.settings === "object" ? data.settings : {};
+    const ownerAdmin = Array.isArray(data.users)
+      ? data.users.find((u: any) => u && String(u.role || "").toUpperCase() === "ADMIN" && String(u.username || "").toLowerCase() !== "vendor")
+      : null;
+
+    const rawBranches = Array.isArray(existingSettings.branches)
+      ? existingSettings.branches.filter((b: any) => {
+          if (!b || typeof b !== "object" || !b.id) return false;
+          const explicitBranchTenant = typeof b.tenantId === "string" ? b.tenantId.trim() : "";
+          // Reject any branch explicitly stamped with a foreign tenantId.
+          // Keep legacy untagged branches already stored inside this tenant's own isolated partition and stamp them.
+          if (explicitBranchTenant && explicitBranchTenant !== safeTenant) {
+            return false;
+          }
+          return true;
+        }).map((b: any) => ({ ...b, tenantId: safeTenant }))
+      : [];
+
+    const seededBranches = rawBranches.length > 0
+      ? rawBranches
+      : createDefaultTenantBranches({
+          tenantId: safeTenant,
+          storeName: existingSettings.storeName || ownerAdmin?.businessName,
+          phone: existingSettings.storePhone || ownerAdmin?.phone,
+          email: existingSettings.storeEmail || ownerAdmin?.email,
+          address: existingSettings.storeAddress || ownerAdmin?.address,
+          managerName: ownerAdmin?.name || ownerAdmin?.username,
+        });
+
+    const effectiveBranches = recoverBranchesFromStoreData(
+      seededBranches,
+      data,
+      safeTenant,
+      ownerAdmin,
+      existingSettings
+    ).branches;
+
+    const requestedActiveBranchId = String(existingSettings.activeBranchId || "").trim();
+    const effectiveActiveBranchId = effectiveBranches.some((b: any) => b.id === requestedActiveBranchId)
+      ? requestedActiveBranchId
+      : effectiveBranches[0].id;
+
     return {
       ...data,
       products,
@@ -1147,11 +1755,221 @@ async function startServer() {
       expenses,
       branchTransfers,
       settings: {
-        ...(data.settings || {}),
+        ...existingSettings,
         businessType: bType,
-        tenantId: safeTenant
+        tenantId: safeTenant,
+        branches: effectiveBranches,
+        activeBranchId: effectiveActiveBranchId,
       }
     };
+  }
+
+  function getDefaultMainBranchId(tenantId: string): string {
+    const safeTenant = validateTenantId(tenantId, DEFAULT_TENANT_ID);
+    return safeTenant === DEFAULT_TENANT_ID ? "branch_main" : `branch_main_${safeTenant}`;
+  }
+
+  function recoverBranchesFromStoreData(
+    baseBranches: any[],
+    storeData: any,
+    safeTenant: string,
+    ownerAdmin: any,
+    existingSettings: any
+  ): { branches: any[]; repaired: boolean } {
+    const result: any[] = Array.isArray(baseBranches)
+      ? baseBranches.filter((b: any) => b && typeof b === "object" && b.id).map((b: any) => ({ ...b, tenantId: safeTenant }))
+      : [];
+    const seenIds = new Set<string>(result.map((b: any) => String(b.id || "").trim()).filter(Boolean));
+    let repaired = false;
+
+    const recordCollections = [
+      "products",
+      "categories",
+      "sales",
+      "customers",
+      "expenses",
+      "returns",
+      "suppliers",
+      "purchaseOrders",
+      "returnPurchaseOrders",
+      "stockAdjustments",
+      "employees",
+      "payrollRecords",
+      "attendanceRecords",
+      "customerComplaints",
+    ];
+
+    const branchMetaMap = new Map<string, { name: string; count: number }>();
+    const recordBranchHit = (rawId: any, rawName?: any) => {
+      const bid = typeof rawId === "string" ? rawId.trim() : "";
+      if (!bid) return;
+      const existing = branchMetaMap.get(bid) || { name: "", count: 0 };
+      existing.count += 1;
+      const cleanName = typeof rawName === "string" ? rawName.trim() : "";
+      if (cleanName && !existing.name) {
+        existing.name = cleanName;
+      }
+      branchMetaMap.set(bid, existing);
+    };
+
+    if (storeData && typeof storeData === "object") {
+      for (const col of recordCollections) {
+        const list = storeData[col];
+        if (!Array.isArray(list)) continue;
+        for (const item of list) {
+          if (item && typeof item === "object") {
+            recordBranchHit(item.branchId, item.branchName);
+          }
+        }
+      }
+      if (Array.isArray(storeData.branchTransfers)) {
+        for (const tr of storeData.branchTransfers) {
+          if (!tr || typeof tr !== "object") continue;
+          recordBranchHit(tr.fromBranchId, tr.fromBranchName);
+          recordBranchHit(tr.toBranchId, tr.toBranchName);
+        }
+      }
+      if (Array.isArray(storeData.users)) {
+        for (const u of storeData.users) {
+          if (!u || typeof u !== "object") continue;
+          recordBranchHit(u.branchId, u.branchName);
+          if (Array.isArray(u.allowedBranchIds)) {
+            for (const abId of u.allowedBranchIds) {
+              recordBranchHit(abId);
+            }
+          }
+        }
+      }
+    }
+
+    const legacyMainStats = branchMetaMap.get("branch_main");
+    const newStyleMainId = getDefaultMainBranchId(safeTenant);
+    const newStyleMainStats = branchMetaMap.get(newStyleMainId);
+    if (
+      safeTenant !== DEFAULT_TENANT_ID &&
+      legacyMainStats &&
+      legacyMainStats.count > 0 &&
+      !seenIds.has("branch_main")
+    ) {
+      const syntheticMainIdx = result.findIndex((b: any) => b.id === newStyleMainId && b.isMain);
+      if (syntheticMainIdx >= 0 && (!newStyleMainStats || newStyleMainStats.count === 0)) {
+        result[syntheticMainIdx] = {
+          ...result[syntheticMainIdx],
+          id: "branch_main",
+          tenantId: safeTenant,
+          ...(legacyMainStats.name && (!result[syntheticMainIdx].name || result[syntheticMainIdx].name === "Tawi Kuu (Headquarters)")
+            ? { name: legacyMainStats.name }
+            : {}),
+        };
+        seenIds.delete(newStyleMainId);
+        seenIds.add("branch_main");
+        repaired = true;
+      } else {
+        result.unshift({
+          id: "branch_main",
+          tenantId: safeTenant,
+          name:
+            legacyMainStats.name ||
+            (existingSettings?.storeName || ownerAdmin?.businessName
+              ? `${existingSettings.storeName || ownerAdmin.businessName} (Tawi Kuu)`
+              : "Tawi Kuu (Headquarters)"),
+          code: "BR-01",
+          phone: String(existingSettings?.storePhone || ownerAdmin?.phone || ""),
+          email: String(existingSettings?.storeEmail || ownerAdmin?.email || ""),
+          address: String(existingSettings?.storeAddress || ownerAdmin?.address || ""),
+          managerName: String(ownerAdmin?.name || ownerAdmin?.username || "Meneja Mkuu"),
+          isMain: result.every((b: any) => !b.isMain),
+          status: "ACTIVE",
+          createdAt: "2026-01-01T00:00:00.000Z",
+        });
+        seenIds.add("branch_main");
+        repaired = true;
+      }
+    }
+
+    let nextCodeNum = result.length + 1;
+    for (const [bid, meta] of branchMetaMap.entries()) {
+      if (seenIds.has(bid)) continue;
+      if (meta.count <= 0) continue;
+      if (bid === newStyleMainId && seenIds.has("branch_main")) continue;
+      const fallbackName =
+        meta.name ||
+        (bid === "branch_main"
+          ? "Tawi Kuu (Headquarters)"
+          : `Tawi ${nextCodeNum}`);
+      result.push({
+        id: bid,
+        tenantId: safeTenant,
+        name: fallbackName,
+        code: `BR-${String(nextCodeNum).padStart(2, "0")}`,
+        phone: String(existingSettings?.storePhone || ownerAdmin?.phone || ""),
+        email: String(existingSettings?.storeEmail || ownerAdmin?.email || ""),
+        address: String(existingSettings?.storeAddress || ownerAdmin?.address || ""),
+        managerName: String(ownerAdmin?.name || ownerAdmin?.username || "Meneja Mkuu"),
+        isMain: false,
+        status: "ACTIVE",
+        createdAt: new Date().toISOString(),
+      });
+      seenIds.add(bid);
+      nextCodeNum += 1;
+      repaired = true;
+    }
+
+    // Remove a duplicate ghost "branch_main" ("Tawi Kuu (Headquarters)" / "Main Branch") on non-default tenants
+    // when the tenant already has its own named branch (e.g. branch_main_<tenantId>) and zero operational records use "branch_main".
+    let finalResult = result;
+    if (safeTenant !== DEFAULT_TENANT_ID && result.length > 1) {
+      const legacyIdx = result.findIndex((b: any) => b?.id === "branch_main");
+      const hasOtherBranch = result.some((b: any) => b?.id && b.id !== "branch_main");
+      if (legacyIdx >= 0 && hasOtherBranch && (!legacyMainStats || legacyMainStats.count === 0)) {
+        const legacyName = String(result[legacyIdx]?.name || "").trim();
+        const isGenericPlaceholder =
+          !legacyName ||
+          legacyName === "Tawi Kuu (Headquarters)" ||
+          legacyName === "Main Branch (Headquarters)" ||
+          legacyName === "Main Branch" ||
+          legacyName === "Headquarters";
+        if (isGenericPlaceholder) {
+          finalResult = result.filter((b: any) => b?.id !== "branch_main");
+          if (finalResult.length > 0 && finalResult.every((b: any) => !b.isMain)) {
+            const preferredMainIdx = finalResult.findIndex((b: any) => b?.id === newStyleMainId);
+            const promoteIdx = preferredMainIdx >= 0 ? preferredMainIdx : 0;
+            finalResult[promoteIdx] = { ...finalResult[promoteIdx], isMain: true };
+          }
+          repaired = true;
+        }
+      }
+    }
+
+    return { branches: finalResult, repaired };
+  }
+
+  function createDefaultTenantBranches(opts: {
+    tenantId: string;
+    storeName?: string;
+    phone?: string;
+    email?: string;
+    address?: string;
+    managerName?: string;
+    createdAt?: string;
+  }) {
+    const safeTenant = validateTenantId(opts.tenantId, DEFAULT_TENANT_ID);
+    const cleanName = String(opts.storeName || "").trim();
+    return [
+      {
+        id: getDefaultMainBranchId(safeTenant),
+        tenantId: safeTenant,
+        name: cleanName ? `${cleanName} (Tawi Kuu)` : "Tawi Kuu (Headquarters)",
+        code: "BR-01",
+        phone: String(opts.phone || ""),
+        email: String(opts.email || ""),
+        address: String(opts.address || (safeTenant === DEFAULT_TENANT_ID ? "Tanzania" : "")),
+        managerName: String(opts.managerName || "Meneja Mkuu"),
+        isMain: true,
+        status: "ACTIVE",
+        createdAt: opts.createdAt || new Date().toISOString(),
+      },
+    ];
   }
 
   // Factory reset MySQL database tables & partition file strictly for requested tenant & business type
@@ -1230,8 +2048,80 @@ async function startServer() {
     const isDefaultAddr =
       !address ||
       address === "Kariakoo, Dar es Salaam" ||
-      address === "Dar es Salaam, Tanzania";
-    return id === "branch_main" && isDefaultName && (!code || code === "BR-01") && isDefaultAddr;
+      address === "Dar es Salaam, Tanzania" ||
+      address === "Tanzania";
+    const isDefaultId = id === "branch_main" || id.startsWith("branch_main_");
+    return isDefaultId && isDefaultName && (!code || code === "BR-01") && isDefaultAddr;
+  }
+
+  async function collectForeignBranchIds(targetTenant: string): Promise<Set<string>> {
+    const foreignIds = new Set<string>();
+    const safeTarget = validateTenantId(targetTenant, DEFAULT_TENANT_ID);
+    try {
+      const allParts = await listAllTenantPartitions();
+      for (const part of allParts) {
+        if (part.tenantId === safeTarget) continue;
+        try {
+          const otherStore = await loadCachedPartitionStore(part.businessType, part.tenantId);
+          const otherBranches: any[] = Array.isArray(otherStore?.settings?.branches)
+            ? otherStore.settings.branches
+            : [];
+          for (const b of otherBranches) {
+            const bid = String(b?.id || "").trim();
+            if (bid && bid !== "branch_main") {
+              foreignIds.add(bid);
+            }
+          }
+        } catch {}
+      }
+    } catch {}
+    return foreignIds;
+  }
+
+  function filterIncomingBranchesForTenant(
+    incomingBranches: any,
+    targetTenant: string,
+    existingBranches: any,
+    foreignBranchIds: Set<string>
+  ): any[] | undefined {
+    if (!Array.isArray(incomingBranches)) return undefined;
+    const safeTarget = validateTenantId(targetTenant, DEFAULT_TENANT_ID);
+    const existingIds = new Set<string>(
+      Array.isArray(existingBranches)
+        ? existingBranches
+            .filter((b: any) => b && typeof b === "object" && b.id)
+            .map((b: any) => String(b.id).trim())
+        : []
+    );
+
+    const seenIds = new Set<string>();
+    const cleaned = incomingBranches
+      .filter((b: any) => {
+        if (!b || typeof b !== "object" || !b.id) return false;
+        const bid = String(b.id).trim();
+        if (!bid || seenIds.has(bid)) return false;
+
+        const explicitTenant = typeof b.tenantId === "string" ? b.tenantId.trim() : "";
+        // Reject any branch explicitly stamped with another tenantId
+        if (explicitTenant && explicitTenant !== safeTarget) return false;
+
+        // Reject any branch ID known to belong to another tenant
+        if (bid !== "branch_main" && foreignBranchIds.has(bid) && !existingIds.has(bid)) {
+          return false;
+        }
+
+        // For untagged branches coming from stale client state, allow only if already owned by this tenant
+        // (or legacy branch_main on default tenant).
+        if (!explicitTenant && !existingIds.has(bid) && !(safeTarget === DEFAULT_TENANT_ID && bid === "branch_main")) {
+          return false;
+        }
+
+        seenIds.add(bid);
+        return true;
+      })
+      .map((b: any) => ({ ...b, tenantId: safeTarget }));
+
+    return cleaned.length > 0 ? cleaned : undefined;
   }
 
   function pickRicherBranches(existingBranches: any, incomingBranches: any, allowExplicitOverwrite: boolean = false): any[] | undefined {
@@ -1239,8 +2129,19 @@ async function startServer() {
     const hasExisting = Array.isArray(existingBranches) && existingBranches.length > 0;
     if (allowExplicitOverwrite && hasIncoming) return incomingBranches;
     if (!hasIncoming) return hasExisting ? existingBranches : undefined;
-    if (hasExisting && isUntouchedDefaultBranches(incomingBranches) && !isUntouchedDefaultBranches(existingBranches)) {
+    if (!hasExisting) return incomingBranches;
+    if (isUntouchedDefaultBranches(incomingBranches) && !isUntouchedDefaultBranches(existingBranches)) {
       return existingBranches;
+    }
+    if (existingBranches.length > incomingBranches.length && !allowExplicitOverwrite) {
+      const merged = [...existingBranches];
+      const existingIds = new Set(existingBranches.map((b: any) => b?.id).filter(Boolean));
+      for (const inc of incomingBranches) {
+        if (inc?.id && !existingIds.has(inc.id)) {
+          merged.push(inc);
+        }
+      }
+      return merged;
     }
     return incomingBranches;
   }
@@ -2797,8 +3698,9 @@ async function startServer() {
         if (cleanUsername === "vendor") {
           return res.status(400).json({ error: 'Jina "vendor" limehifadhiwa kwa ajili ya mtoa mfumo.' });
         }
-        if (cleanPassword.length < 4) {
-          return res.status(400).json({ error: "Neno la siri lazima liwe na angalau herufi 4." });
+        const pwdCheck = validateStrongPassword(cleanPassword, "sw");
+        if (!pwdCheck.valid) {
+          return res.status(400).json({ error: pwdCheck.error });
         }
 
         // Check username collision across all tenants
@@ -3056,8 +3958,9 @@ async function startServer() {
         return res.status(400).json({ error: "Taarifa za mmiliki wa biashara zinahitajika." });
       }
       const cleanPassword = typeof newPassword === "string" ? newPassword.trim() : "";
-      if (cleanPassword.length < 4 || cleanPassword.length > 128) {
-        return res.status(400).json({ error: "Neno la siri jipya lazima liwe na kati ya herufi 4 hadi 128." });
+      const pwdCheck = validateStrongPassword(cleanPassword, "sw");
+      if (!pwdCheck.valid) {
+        return res.status(400).json({ error: pwdCheck.error });
       }
 
       const safeBType = validateBusinessType(businessType, "RETAIL");
@@ -3895,9 +4798,19 @@ async function startServer() {
         );
         const existingSettings = existingStore.settings && typeof existingStore.settings === "object" ? existingStore.settings : {};
         const incomingSettings = data.settings && typeof data.settings === "object" ? data.settings : {};
+        // Strictly reject foreign or untagged leaked branches before merging
+        const foreignBranchIds = Array.isArray(incomingSettings.branches)
+          ? await collectForeignBranchIds(tenantId)
+          : new Set<string>();
+        const cleanedIncomingBranches = filterIncomingBranchesForTenant(
+          incomingSettings.branches,
+          tenantId,
+          existingSettings.branches,
+          foreignBranchIds
+        );
         const safeBranches = pickRicherBranches(
           existingSettings.branches,
-          incomingSettings.branches,
+          cleanedIncomingBranches,
           branchExplicitlyEdited
         );
         const safeActiveBranchId =
@@ -3965,6 +4878,17 @@ async function startServer() {
         sourceClientId,
         etag: cacheEntry.etag,
       });
+
+      if (existingStore && typeof existingStore === "object") {
+        detectAndBroadcastNewSales({
+          prevSales: existingStore.sales,
+          nextSales: sanitized.sales,
+          tenantId,
+          businessType: bType,
+          currency: sanitized.settings?.currency || "TZS",
+          sourceClientId,
+        });
+      }
     } catch (error: any) {
       console.error("Error writing database storage:", error);
       res.status(500).json({ error: "Failed to save database on server" });
@@ -4127,15 +5051,33 @@ async function startServer() {
 
       const serverSettings = serverStore?.settings && typeof serverStore.settings === "object" ? serverStore.settings : {};
       const clientSettings = incomingData.settings && typeof incomingData.settings === "object" ? incomingData.settings : {};
+      const foreignOfflineBranchIds = Array.isArray(clientSettings.branches)
+        ? await collectForeignBranchIds(tenantId)
+        : new Set<string>();
+      const cleanedClientBranches = filterIncomingBranchesForTenant(
+        clientSettings.branches,
+        tenantId,
+        serverSettings.branches,
+        foreignOfflineBranchIds
+      );
       const safeOfflineBranches = pickRicherBranches(
         serverSettings.branches,
-        clientSettings.branches,
+        cleanedClientBranches,
         req.headers["x-branch-edited"] === "1"
       );
+      const safeOfflineActiveBranchId =
+        safeOfflineBranches && safeOfflineBranches.length > 0
+          ? (safeOfflineBranches.some((b: any) => b?.id === clientSettings.activeBranchId)
+              ? clientSettings.activeBranchId
+              : (safeOfflineBranches.some((b: any) => b?.id === serverSettings.activeBranchId)
+                  ? serverSettings.activeBranchId
+                  : safeOfflineBranches[0].id))
+          : (serverSettings.activeBranchId || clientSettings.activeBranchId);
       const mergedSettings: Record<string, any> = {
         ...serverSettings,
         ...clientSettings,
         ...(safeOfflineBranches ? { branches: safeOfflineBranches } : {}),
+        ...(safeOfflineActiveBranchId ? { activeBranchId: safeOfflineActiveBranchId } : {}),
         tenantId,
         businessType: bType,
       };
@@ -4214,6 +5156,15 @@ async function startServer() {
         sourceClientId,
         etag: cacheEntry.etag,
       });
+
+      detectAndBroadcastNewSales({
+        prevSales: serverStore?.sales,
+        nextSales: sanitized.sales,
+        tenantId,
+        businessType: bType,
+        currency: sanitized.settings?.currency || "TZS",
+        sourceClientId,
+      });
     } catch (error: any) {
       console.error("Error merging offline store sync:", error);
       res.status(500).json({ error: "Imeshindwa kusawazisha data za offline kwenda server." });
@@ -4271,10 +5222,26 @@ async function startServer() {
         }
       }
 
-      const storeBranches: any[] =
+      const rawStoreBranches: any[] =
         Array.isArray(existingStore.settings?.branches) && existingStore.settings.branches.length > 0
-          ? existingStore.settings.branches
-          : [{ id: "branch_main", name: existingStore.settings?.storeName || "Tawi Kuu", code: "BR-01", isMain: true, status: "ACTIVE" }];
+          ? existingStore.settings.branches.filter((b: any) => {
+              if (!b || typeof b !== "object" || !b.id) return false;
+              const bt = typeof b.tenantId === "string" ? b.tenantId.trim() : "";
+              if (bt && bt !== tenantId) return false;
+              return true;
+            })
+          : [];
+      const fallbackMainId = getDefaultMainBranchId(tenantId);
+      const storeBranches: any[] =
+        rawStoreBranches.length > 0
+          ? rawStoreBranches
+          : createDefaultTenantBranches({
+              tenantId,
+              storeName: existingStore.settings?.storeName,
+              phone: existingStore.settings?.storePhone,
+              email: existingStore.settings?.storeEmail,
+              address: existingStore.settings?.storeAddress,
+            });
 
       const fromBranch = storeBranches.find((b: any) => b?.id === fromBranchId);
       const toBranch = storeBranches.find((b: any) => b?.id === toBranchId);
@@ -4283,7 +5250,7 @@ async function startServer() {
       }
 
       const mainBranch = storeBranches.find((b: any) => b?.isMain) || storeBranches[0];
-      const mainBranchId = mainBranch?.id || "branch_main";
+      const mainBranchId = mainBranch?.id || fallbackMainId;
       const belongsToBranchServer = (itemBranchId: any, targetId: string) =>
         itemBranchId ? itemBranchId === targetId : targetId === mainBranchId;
 
@@ -5643,20 +6610,24 @@ async function startServer() {
                 if (tx.status === "COMPLETED" && !tx.subscriptionApplied) {
                   tx.subscriptionApplied = true;
                   await saveDaliPayTransaction(tx);
-                  await applySubscriptionRenewal(
-                    tx.plan,
-                    tx.reference,
-                    tx.amount,
-                    tx.phone,
-                    tx.channel,
-                    {
-                      tenantId: tx.tenantId,
-                      businessType: tx.businessType,
-                      userId: tx.userId,
-                      username: tx.username,
-                      businessName: tx.businessName,
-                    }
-                  );
+                  if (tx.purpose === "SMS_PACKAGE") {
+                    await completeSmsPackageOrder(tx.reference, tx);
+                  } else {
+                    await applySubscriptionRenewal(
+                      tx.plan,
+                      tx.reference,
+                      tx.amount,
+                      tx.phone,
+                      tx.channel,
+                      {
+                        tenantId: tx.tenantId,
+                        businessType: tx.businessType,
+                        userId: tx.userId,
+                        username: tx.username,
+                        businessName: tx.businessName,
+                      }
+                    );
+                  }
                 } else {
                   await saveDaliPayTransaction(tx);
                 }
@@ -5760,20 +6731,24 @@ async function startServer() {
       if (tx.status === "COMPLETED" && !tx.subscriptionApplied) {
         tx.subscriptionApplied = true;
         await saveDaliPayTransaction(tx);
-        await applySubscriptionRenewal(
-          tx.plan,
-          tx.reference,
-          tx.amount,
-          tx.phone,
-          tx.channel,
-          {
-            tenantId: tx.tenantId,
-            businessType: tx.businessType,
-            userId: tx.userId,
-            username: tx.username,
-            businessName: tx.businessName,
-          }
-        );
+        if (tx.purpose === "SMS_PACKAGE") {
+          await completeSmsPackageOrder(tx.reference, tx);
+        } else {
+          await applySubscriptionRenewal(
+            tx.plan,
+            tx.reference,
+            tx.amount,
+            tx.phone,
+            tx.channel,
+            {
+              tenantId: tx.tenantId,
+              businessType: tx.businessType,
+              userId: tx.userId,
+              username: tx.username,
+              businessName: tx.businessName,
+            }
+          );
+        }
       } else {
         await saveDaliPayTransaction(tx);
       }
@@ -5805,6 +6780,1329 @@ async function startServer() {
       res.json(scoped);
     } catch (e: any) {
       res.status(500).json({ error: e.message });
+    }
+  });
+
+  // ==========================================
+  // VENDOR SMS AGGREGATOR POOL, PACKAGES & RESELLER PROXY
+  // Credentials remain strictly server-side; tenant balances are authoritative here.
+  // ==========================================
+  const SMS_CONFIG_FILE = path.join(process.cwd(), "sms_config.json");
+  const SMS_LEDGER_FILE = path.join(process.cwd(), "sms_ledger.json");
+  const ALLOWED_SMS_PROVIDERS = ["NEXTSMS", "BEEM", "AFRICASTALKING", "CUSTOM_HTTP"] as const;
+  type SmsProviderKind = typeof ALLOWED_SMS_PROVIDERS[number];
+
+  interface ServerSmsPackage {
+    id: string;
+    name: string;
+    description: string;
+    credits: number;
+    priceTZS: number;
+    active: boolean;
+    popular: boolean;
+    createdAt: string;
+    updatedAt?: string;
+  }
+
+  interface ServerSmsConfig {
+    enabled: boolean;
+    provider: SmsProviderKind;
+    senderId: string;
+    username: string;
+    apiKey: string;
+    apiSecret: string;
+    customUrl: string;
+    masterPoolBalance: number;
+    totalPurchasedFromAggregator: number;
+    totalAllocatedToUsers: number;
+    totalSentViaPool: number;
+    packages: ServerSmsPackage[];
+    updatedAt?: string;
+  }
+
+  interface ServerSmsLedger {
+    tenantBalances: Record<string, number>;
+    tenantStats: Record<string, { totalPurchasedCredits: number; totalSentCredits: number; lastActivityAt?: string }>;
+    transactions: any[];
+    pendingOrders: Record<string, any>;
+  }
+
+  let smsMutexChain: Promise<any> = Promise.resolve();
+  function runSmsAtomic<T>(fn: () => Promise<T>): Promise<T> {
+    const next = smsMutexChain.then(fn, fn);
+    smsMutexChain = next.catch(() => {});
+    return next;
+  }
+
+  function defaultSmsPackages(): ServerSmsPackage[] {
+    const now = new Date().toISOString();
+    return [
+      {
+        id: "sms_pkg_starter",
+        name: "Kifurushi cha Kuanzia (100 SMS)",
+        description: "Inafaa kwa maduka madogo na taarifa za wateja wa kila siku.",
+        credits: 100,
+        priceTZS: 3500,
+        active: true,
+        popular: false,
+        createdAt: now,
+      },
+      {
+        id: "sms_pkg_business",
+        name: "Kifurushi cha Biashara (500 SMS)",
+        description: "Chaguo maarufu kwa biashara zinazokua na kampeni za ofa.",
+        credits: 500,
+        priceTZS: 15000,
+        active: true,
+        popular: true,
+        createdAt: now,
+      },
+      {
+        id: "sms_pkg_pro",
+        name: "Kifurushi Kikubwa (1,000 SMS)",
+        description: "Bei nafuu zaidi kwa SMS moja kwa matawi na wateja wengi.",
+        credits: 1000,
+        priceTZS: 27000,
+        active: true,
+        popular: false,
+        createdAt: now,
+      },
+    ];
+  }
+
+  function normalizeSmsProvider(raw?: string): SmsProviderKind {
+    const upper = String(raw || "NEXTSMS").trim().toUpperCase();
+    if (upper === "BEEM" || upper === "BEEM_AFRICA") return "BEEM";
+    if (upper === "AFRICASTALKING" || upper === "AFRICAS_TALKING" || upper === "AT") return "AFRICASTALKING";
+    if (upper === "CUSTOM_HTTP" || upper === "CUSTOM") return "CUSTOM_HTTP";
+    return "NEXTSMS";
+  }
+
+  function getSmsProviderLabel(provider: SmsProviderKind): string {
+    switch (provider) {
+      case "BEEM": return "Beem Africa";
+      case "AFRICASTALKING": return "Africa's Talking";
+      case "CUSTOM_HTTP": return "Custom HTTP Gateway";
+      case "NEXTSMS":
+      default:
+        return "NextSMS";
+    }
+  }
+
+  function assertSafeSmsCustomUrl(rawUrl: string): string {
+    const trimmed = String(rawUrl || "").trim();
+    if (!trimmed) {
+      throw new Error("Weka HTTPS Endpoint URL ya SMS Aggregator.");
+    }
+    const parsed = assertSafeExternalUrl(trimmed);
+    if (parsed.protocol !== "https:") {
+      throw new Error("SMS Endpoint URL lazima itumie HTTPS.");
+    }
+    return parsed.toString();
+  }
+
+  async function loadSmsConfig(): Promise<ServerSmsConfig> {
+    if (fs.existsSync(SMS_CONFIG_FILE)) {
+      try {
+        const raw = await fs.promises.readFile(SMS_CONFIG_FILE, "utf-8");
+        if (raw.trim()) {
+          const parsed = JSON.parse(raw);
+          return {
+            enabled: parsed.enabled !== undefined ? Boolean(parsed.enabled) : true,
+            provider: normalizeSmsProvider(parsed.provider),
+            senderId: String(parsed.senderId || "").trim(),
+            username: String(parsed.username || "").trim(),
+            apiKey: String(parsed.apiKey || "").trim(),
+            apiSecret: String(parsed.apiSecret || "").trim(),
+            customUrl: String(parsed.customUrl || "").trim(),
+            masterPoolBalance: Math.max(0, Math.floor(Number(parsed.masterPoolBalance) || 0)),
+            totalPurchasedFromAggregator: Math.max(0, Math.floor(Number(parsed.totalPurchasedFromAggregator) || 0)),
+            totalAllocatedToUsers: Math.max(0, Math.floor(Number(parsed.totalAllocatedToUsers) || 0)),
+            totalSentViaPool: Math.max(0, Math.floor(Number(parsed.totalSentViaPool) || 0)),
+            packages: Array.isArray(parsed.packages) ? parsed.packages : defaultSmsPackages(),
+            updatedAt: parsed.updatedAt,
+          };
+        }
+      } catch (err) {
+        console.warn("[SMS Config] Failed to parse sms_config.json:", err);
+      }
+    }
+    return {
+      enabled: true,
+      provider: normalizeSmsProvider(process.env.SMS_PROVIDER),
+      senderId: String(process.env.SMS_SENDER_ID || "").trim(),
+      username: String(process.env.SMS_USERNAME || "").trim(),
+      apiKey: "",
+      apiSecret: "",
+      customUrl: String(process.env.SMS_CUSTOM_URL || "").trim(),
+      masterPoolBalance: 0,
+      totalPurchasedFromAggregator: 0,
+      totalAllocatedToUsers: 0,
+      totalSentViaPool: 0,
+      packages: defaultSmsPackages(),
+    };
+  }
+
+  async function saveSmsConfig(cfg: ServerSmsConfig): Promise<void> {
+    cfg.updatedAt = new Date().toISOString();
+    await writeJsonAtomic(SMS_CONFIG_FILE, cfg);
+  }
+
+  function resolveSmsRuntimeCredentials(cfg: ServerSmsConfig) {
+    const envProvider = (process.env.SMS_PROVIDER || "").trim();
+    const envSenderId = (process.env.SMS_SENDER_ID || "").trim();
+    const envUsername = (process.env.SMS_USERNAME || "").trim();
+    const envApiKey = (process.env.SMS_API_KEY || "").trim();
+    const envApiSecret = (process.env.SMS_API_SECRET || "").trim();
+    const envCustomUrl = (process.env.SMS_CUSTOM_URL || "").trim();
+
+    const provider = envProvider ? normalizeSmsProvider(envProvider) : cfg.provider;
+    const senderId = envSenderId || cfg.senderId;
+    const username = envUsername || cfg.username;
+    const apiKey = envApiKey || cfg.apiKey;
+    const apiSecret = envApiSecret || cfg.apiSecret;
+    const customUrl = envCustomUrl || cfg.customUrl;
+
+    let isConfigured = false;
+    if (senderId) {
+      if (provider === "NEXTSMS") isConfigured = Boolean(apiKey || (username && apiSecret));
+      else if (provider === "BEEM") isConfigured = Boolean(apiKey && apiSecret);
+      else if (provider === "AFRICASTALKING") isConfigured = Boolean(apiKey && username);
+      else if (provider === "CUSTOM_HTTP") isConfigured = Boolean(customUrl);
+    }
+
+    return {
+      enabled: cfg.enabled,
+      provider,
+      senderId,
+      username,
+      apiKey,
+      apiSecret,
+      customUrl,
+      configuredViaEnv: Boolean(envApiKey || envApiSecret),
+      isConfigured,
+    };
+  }
+
+  function sanitizeSmsConfigForVendor(cfg: ServerSmsConfig) {
+    const runtime = resolveSmsRuntimeCredentials(cfg);
+    return {
+      enabled: cfg.enabled,
+      provider: runtime.provider,
+      senderId: runtime.senderId,
+      username: runtime.username,
+      customUrl: runtime.customUrl,
+      hasApiKey: Boolean(runtime.apiKey),
+      hasApiSecret: Boolean(runtime.apiSecret),
+      isConfigured: runtime.isConfigured,
+      configuredViaEnv: runtime.configuredViaEnv,
+      masterPoolBalance: cfg.masterPoolBalance,
+      totalPurchasedFromAggregator: cfg.totalPurchasedFromAggregator,
+      totalAllocatedToUsers: cfg.totalAllocatedToUsers,
+      totalSentViaPool: cfg.totalSentViaPool,
+      updatedAt: cfg.updatedAt,
+    };
+  }
+
+  async function loadSmsLedger(): Promise<ServerSmsLedger> {
+    if (fs.existsSync(SMS_LEDGER_FILE)) {
+      try {
+        const raw = await fs.promises.readFile(SMS_LEDGER_FILE, "utf-8");
+        if (raw.trim()) {
+          const parsed = JSON.parse(raw);
+          return {
+            tenantBalances: parsed.tenantBalances && typeof parsed.tenantBalances === "object" ? parsed.tenantBalances : {},
+            tenantStats: parsed.tenantStats && typeof parsed.tenantStats === "object" ? parsed.tenantStats : {},
+            transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
+            pendingOrders: parsed.pendingOrders && typeof parsed.pendingOrders === "object" ? parsed.pendingOrders : {},
+          };
+        }
+      } catch (err) {
+        console.warn("[SMS Ledger] Failed to parse sms_ledger.json:", err);
+      }
+    }
+    return {
+      tenantBalances: {},
+      tenantStats: {},
+      transactions: [],
+      pendingOrders: {},
+    };
+  }
+
+  async function saveSmsLedger(ledger: ServerSmsLedger): Promise<void> {
+    ledger.transactions = ledger.transactions.slice(0, 5000);
+    await writeJsonAtomic(SMS_LEDGER_FILE, ledger);
+  }
+
+  function pushSmsTransaction(ledger: ServerSmsLedger, tx: any) {
+    ledger.transactions.unshift({
+      id: `sms_tx_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+      createdAt: new Date().toISOString(),
+      ...tx,
+    });
+  }
+
+  function calculateSmsSegments(text: string): number {
+    const content = String(text || "");
+    if (!content.length) return 0;
+    // Detect characters outside standard GSM-7 basic charset
+    const isUnicode = /[^\u0000-\u007F£¥èéùìòÇØøÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ€]/.test(content);
+    if (isUnicode) {
+      return content.length <= 70 ? 1 : Math.ceil(content.length / 67);
+    }
+    return content.length <= 160 ? 1 : Math.ceil(content.length / 153);
+  }
+
+  function normalizeSmsPhone(raw: string): string | null {
+    const digits = String(raw || "").replace(/[^0-9]/g, "");
+    if (!digits) return null;
+    if (digits.startsWith("255") && digits.length === 12) return digits;
+    if (digits.startsWith("0") && digits.length === 10 && (digits[1] === "6" || digits[1] === "7")) {
+      return `255${digits.slice(1)}`;
+    }
+    if (digits.length === 9 && (digits.startsWith("6") || digits.startsWith("7"))) {
+      return `255${digits}`;
+    }
+    if (digits.length >= 10 && digits.length <= 15) return digits;
+    return null;
+  }
+
+  async function dispatchSmsViaAggregator(
+    creds: ReturnType<typeof resolveSmsRuntimeCredentials>,
+    recipientE164Digits: string,
+    message: string
+  ): Promise<{ ok: boolean; error?: string; providerMessageId?: string }> {
+    try {
+      if (creds.provider === "NEXTSMS") {
+        const url = assertSafeExternalUrl("https://messaging-service.co.tz/api/sms/v1/text/single");
+        const headers: Record<string, string> = {
+          "Content-Type": "application/json",
+          "Accept": "application/json",
+        };
+        if (creds.username && (creds.apiSecret || creds.apiKey)) {
+          const pwd = creds.apiSecret || creds.apiKey;
+          headers["Authorization"] = `Basic ${Buffer.from(`${creds.username}:${pwd}`).toString("base64")}`;
+        } else {
+          headers["Authorization"] = `Bearer ${creds.apiKey}`;
+        }
+        const res = await fetchWithTimeout(
+          url.toString(),
+          {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              from: creds.senderId,
+              to: recipientE164Digits,
+              text: message,
+            }),
+          },
+          15000
+        );
+        const data: any = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          return { ok: false, error: data?.message || data?.error || `NextSMS HTTP ${res.status}` };
+        }
+        const msgEntry = Array.isArray(data?.messages) ? data.messages[0] : null;
+        const groupName = String(msgEntry?.status?.groupName || "").toUpperCase();
+        if (groupName === "REJECTED" || groupName === "UNDELIVERABLE") {
+          return { ok: false, error: msgEntry?.status?.description || "SMS rejected by NextSMS." };
+        }
+        return { ok: true, providerMessageId: msgEntry?.messageId || undefined };
+      }
+
+      if (creds.provider === "BEEM") {
+        const url = assertSafeExternalUrl("https://apisms.beem.africa/v1/send");
+        const authToken = Buffer.from(`${creds.apiKey}:${creds.apiSecret}`).toString("base64");
+        const res = await fetchWithTimeout(
+          url.toString(),
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Accept": "application/json",
+              "Authorization": `Basic ${authToken}`,
+            },
+            body: JSON.stringify({
+              source_addr: creds.senderId,
+              schedule_time: "",
+              encoding: 0,
+              message,
+              recipients: [{ recipient_id: 1, dest_addr: recipientE164Digits }],
+            }),
+          },
+          15000
+        );
+        const data: any = await res.json().catch(() => ({}));
+        if (!res.ok || (data?.successful === false)) {
+          return { ok: false, error: data?.message || `Beem HTTP ${res.status}` };
+        }
+        return { ok: true, providerMessageId: data?.request_id ? String(data.request_id) : undefined };
+      }
+
+      if (creds.provider === "AFRICASTALKING") {
+        const url = assertSafeExternalUrl("https://api.africastalking.com/version1/messaging");
+        const params = new URLSearchParams();
+        params.set("username", creds.username);
+        params.set("to", `+${recipientE164Digits}`);
+        params.set("message", message);
+        params.set("from", creds.senderId);
+        const res = await fetchWithTimeout(
+          url.toString(),
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/x-www-form-urlencoded",
+              "Accept": "application/json",
+              "apiKey": creds.apiKey,
+            },
+            body: params.toString(),
+          },
+          15000
+        );
+        const data: any = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          return { ok: false, error: data?.message || `Africa's Talking HTTP ${res.status}` };
+        }
+        const rec = data?.SMSMessageData?.Recipients?.[0];
+        if (rec && Number(rec.statusCode) >= 400) {
+          return { ok: false, error: rec.status || "Rejected by Africa's Talking." };
+        }
+        return { ok: true, providerMessageId: rec?.messageId || undefined };
+      }
+
+      // CUSTOM_HTTP
+      const safeCustomUrl = assertSafeSmsCustomUrl(creds.customUrl);
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+      };
+      if (creds.apiKey) {
+        headers["Authorization"] = `Bearer ${creds.apiKey}`;
+      }
+      if (creds.apiSecret) {
+        headers["X-API-Secret"] = creds.apiSecret;
+      }
+      const res = await fetchWithTimeout(
+        safeCustomUrl,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            to: recipientE164Digits,
+            from: creds.senderId,
+            sender_id: creds.senderId,
+            message,
+            username: creds.username || undefined,
+          }),
+        },
+        15000
+      );
+      if (!res.ok) {
+        const errData: any = await res.json().catch(() => ({}));
+        return { ok: false, error: errData?.message || errData?.error || `Gateway HTTP ${res.status}` };
+      }
+      return { ok: true };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || "Imeshindwa kuwasiliana na SMS Aggregator." };
+    }
+  }
+
+  async function resolveSmsTenantMetaList(ledger: ServerSmsLedger) {
+    const partitions = await listAllTenantPartitions();
+    const seen = new Map<string, any>();
+
+    for (const part of partitions) {
+      if (seen.has(part.tenantId)) continue;
+      try {
+        const pData = await readPartitionFileSafe(part.businessType, part.tenantId);
+        if (!pData || typeof pData !== "object") continue;
+        const users: any[] = Array.isArray(pData.users) ? pData.users : [];
+        const owner =
+          users.find((u: any) => {
+            const role = String(u?.role || "").toUpperCase();
+            return role === "OWNER" || role === "ADMIN" || role === "SUPER_ADMIN";
+          }) ||
+          users.find((u: any) => String(u?.role || "").toUpperCase() !== "VENDOR") ||
+          null;
+
+        const tId = part.tenantId;
+        const stats = ledger.tenantStats[tId] || { totalPurchasedCredits: 0, totalSentCredits: 0 };
+        seen.set(tId, {
+          tenantId: tId,
+          businessName: String(pData.settings?.storeName || owner?.businessName || (tId === DEFAULT_TENANT_ID ? "Default Store" : tId)),
+          ownerName: String(owner?.name || owner?.username || "Owner"),
+          username: String(owner?.username || ""),
+          email: String(owner?.email || pData.settings?.storeEmail || ""),
+          phone: String(owner?.phone || pData.settings?.storePhone || ""),
+          businessType: validateBusinessType(pData.settings?.businessType || part.businessType, "RETAIL"),
+          smsBalance: Math.max(0, Math.floor(Number(ledger.tenantBalances[tId]) || 0)),
+          totalPurchasedCredits: Math.max(0, Math.floor(Number(stats.totalPurchasedCredits) || 0)),
+          totalSentCredits: Math.max(0, Math.floor(Number(stats.totalSentCredits) || 0)),
+          lastActivityAt: stats.lastActivityAt,
+        });
+      } catch {}
+    }
+
+    // Ensure any tenant present in ledger balances still appears even if partition was archived
+    for (const [tId, bal] of Object.entries(ledger.tenantBalances)) {
+      if (seen.has(tId)) continue;
+      const stats = ledger.tenantStats[tId] || { totalPurchasedCredits: 0, totalSentCredits: 0 };
+      seen.set(tId, {
+        tenantId: tId,
+        businessName: tId,
+        ownerName: tId,
+        username: "",
+        email: "",
+        phone: "",
+        businessType: "RETAIL",
+        smsBalance: Math.max(0, Math.floor(Number(bal) || 0)),
+        totalPurchasedCredits: Math.max(0, Math.floor(Number(stats.totalPurchasedCredits) || 0)),
+        totalSentCredits: Math.max(0, Math.floor(Number(stats.totalSentCredits) || 0)),
+        lastActivityAt: stats.lastActivityAt,
+      });
+    }
+
+    return Array.from(seen.values()).sort((a, b) => b.smsBalance - a.smsBalance || a.businessName.localeCompare(b.businessName));
+  }
+
+  async function readPartitionFileSafe(bType: string, tenantId: string): Promise<any | null> {
+    try {
+      const p = getPartitionFilePath(bType, tenantId);
+      if (!fs.existsSync(p)) return null;
+      const raw = await fs.promises.readFile(p, "utf-8");
+      if (!raw.trim()) return null;
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+
+  async function completeSmsPackageOrder(reference: string, txMeta?: any): Promise<{ completed: boolean; alreadyCompleted?: boolean; newBalance?: number }> {
+    return runSmsAtomic(async () => {
+      const ledger = await loadSmsLedger();
+      const order = ledger.pendingOrders[reference];
+      if (!order) {
+        return { completed: false };
+      }
+      if (order.status === "COMPLETED") {
+        return { completed: true, alreadyCompleted: true, newBalance: ledger.tenantBalances[order.tenantId] || 0 };
+      }
+
+      const cfg = await loadSmsConfig();
+      const credits = Math.max(1, Math.floor(Number(order.credits) || 0));
+      const tenantId = String(order.tenantId);
+
+      // Deduct from vendor master pool safely (never deny credits for an already-verified paid order)
+      const hadEnoughPool = cfg.masterPoolBalance >= credits;
+      const poolDeduction = Math.min(cfg.masterPoolBalance, credits);
+      cfg.masterPoolBalance = Math.max(0, cfg.masterPoolBalance - poolDeduction);
+      cfg.totalAllocatedToUsers += credits;
+      await saveSmsConfig(cfg);
+
+      const currentBal = Math.max(0, Math.floor(Number(ledger.tenantBalances[tenantId]) || 0));
+      const newBal = currentBal + credits;
+      ledger.tenantBalances[tenantId] = newBal;
+
+      const prevStats = ledger.tenantStats[tenantId] || { totalPurchasedCredits: 0, totalSentCredits: 0 };
+      ledger.tenantStats[tenantId] = {
+        totalPurchasedCredits: (prevStats.totalPurchasedCredits || 0) + credits,
+        totalSentCredits: prevStats.totalSentCredits || 0,
+        lastActivityAt: new Date().toISOString(),
+      };
+
+      order.status = "COMPLETED";
+      order.completedAt = new Date().toISOString();
+      if (txMeta?.dalipayReference) order.dalipayReference = txMeta.dalipayReference;
+      ledger.pendingOrders[reference] = order;
+
+      pushSmsTransaction(ledger, {
+        type: "PACKAGE_PURCHASE",
+        tenantId,
+        businessName: order.businessName || txMeta?.businessName || tenantId,
+        ownerName: order.ownerName || txMeta?.customerName || "",
+        creditsDelta: credits,
+        balanceAfter: newBal,
+        poolBalanceAfter: cfg.masterPoolBalance,
+        amountTZS: order.amountTZS,
+        packageId: order.packageId,
+        packageName: order.packageName,
+        paymentReference: reference,
+        note: hadEnoughPool
+          ? `Malipo yamethibitishwa (${order.provider || "DaliPay"})`
+          : `Malipo yamethibitishwa - Pool ilipungua kwa SMS ${credits - poolDeduction}, ongeza salio la Pool.`,
+        createdBy: "DALIPAY_VERIFIED",
+      });
+
+      await saveSmsLedger(ledger);
+      return { completed: true, newBalance: newBal };
+    });
+  }
+
+  // --- VENDOR SMS MANAGEMENT ROUTES (requireVendor strictly enforced) ---
+  app.get("/api/vendor/sms/overview", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const [cfg, ledger, globalSettings] = await Promise.all([
+        loadSmsConfig(),
+        loadSmsLedger(),
+        getGlobalServerSettings(),
+      ]);
+      const tenants = await resolveSmsTenantMetaList(ledger);
+      const daliPayCreds = resolveDaliPayRuntimeCredentials(globalSettings?.daliPayConfig);
+      res.json({
+        config: sanitizeSmsConfigForVendor(cfg),
+        packages: cfg.packages,
+        tenants,
+        transactions: ledger.transactions.slice(0, 300),
+        dalipayConfigured: daliPayCreds.isConfigured,
+      });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message || "Imeshindwa kupakia taarifa za SMS." });
+    }
+  });
+
+  app.post("/api/vendor/sms/config", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const body = req.body || {};
+      const updated = await runSmsAtomic(async () => {
+        const cfg = await loadSmsConfig();
+        const provider = normalizeSmsProvider(body.provider ?? cfg.provider);
+        const senderId = typeof body.senderId === "string" ? body.senderId.trim().slice(0, 15) : cfg.senderId;
+        const username = typeof body.username === "string" ? body.username.trim().slice(0, 120) : cfg.username;
+        const enabled = body.enabled !== undefined ? Boolean(body.enabled) : cfg.enabled;
+
+        let customUrl = cfg.customUrl;
+        if (typeof body.customUrl === "string") {
+          const rawUrl = body.customUrl.trim();
+          if (rawUrl) {
+            customUrl = assertSafeSmsCustomUrl(rawUrl);
+          } else if (provider !== "CUSTOM_HTTP") {
+            customUrl = "";
+          } else {
+            customUrl = "";
+          }
+        }
+        if (provider === "CUSTOM_HTTP" && customUrl) {
+          customUrl = assertSafeSmsCustomUrl(customUrl);
+        }
+
+        // Preserve existing secrets if left blank or masked
+        const incomingKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+        const incomingSecret = typeof body.apiSecret === "string" ? body.apiSecret.trim() : "";
+
+        cfg.enabled = enabled;
+        cfg.provider = provider;
+        cfg.senderId = senderId;
+        cfg.username = username;
+        cfg.customUrl = customUrl;
+        if (incomingKey && !isBrowserAutofilledVendorPassword(incomingKey)) {
+          cfg.apiKey = incomingKey;
+        }
+        if (incomingSecret && !isBrowserAutofilledVendorPassword(incomingSecret)) {
+          cfg.apiSecret = incomingSecret;
+        }
+
+        await saveSmsConfig(cfg);
+        return sanitizeSmsConfigForVendor(cfg);
+      });
+      res.json({ success: true, config: updated });
+    } catch (e: any) {
+      res.status(400).json({ error: e.message || "Imeshindwa kuhifadhi mipangilio ya SMS." });
+    }
+  });
+
+  app.post("/api/vendor/sms/pool/topup", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    const vendor = requireVendor(req, res);
+    if (!vendor) return;
+    try {
+      const credits = Math.floor(Number(req.body?.credits));
+      const costTZS = Math.max(0, Math.floor(Number(req.body?.costTZS) || 0));
+      const note = String(req.body?.note || "").trim().slice(0, 200);
+      if (!Number.isFinite(credits) || credits <= 0 || credits > 10_000_000) {
+        return res.status(400).json({ error: "Weka idadi sahihi ya SMS (zaidi ya 0)." });
+      }
+
+      const result = await runSmsAtomic(async () => {
+        const [cfg, ledger] = await Promise.all([loadSmsConfig(), loadSmsLedger()]);
+        cfg.masterPoolBalance += credits;
+        cfg.totalPurchasedFromAggregator += credits;
+        await saveSmsConfig(cfg);
+
+        pushSmsTransaction(ledger, {
+          type: "POOL_TOPUP",
+          creditsDelta: credits,
+          poolBalanceAfter: cfg.masterPoolBalance,
+          amountTZS: costTZS || undefined,
+          note: note || `SMS ${credits.toLocaleString()} zimeongezwa kwenye Pool Kuu`,
+          createdBy: vendor.username,
+        });
+        await saveSmsLedger(ledger);
+        return sanitizeSmsConfigForVendor(cfg);
+      });
+
+      res.json({ success: true, config: result });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message || "Imeshindwa kuongeza salio la SMS Pool." });
+    }
+  });
+
+  app.post("/api/vendor/sms/packages", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const name = String(req.body?.name || "").trim().slice(0, 80);
+      const description = String(req.body?.description || "").trim().slice(0, 240);
+      const credits = Math.floor(Number(req.body?.credits));
+      const priceTZS = Math.floor(Number(req.body?.priceTZS));
+      const active = req.body?.active !== undefined ? Boolean(req.body.active) : true;
+      const popular = Boolean(req.body?.popular);
+
+      if (!name) return res.status(400).json({ error: "Weka jina la kifurushi." });
+      if (!Number.isFinite(credits) || credits <= 0 || credits > 1_000_000) {
+        return res.status(400).json({ error: "Weka idadi sahihi ya SMS kwa kifurushi." });
+      }
+      if (!Number.isFinite(priceTZS) || priceTZS < 100 || priceTZS > 100_000_000) {
+        return res.status(400).json({ error: "Weka bei sahihi ya TZS (angalau TZS 100)." });
+      }
+
+      const packages = await runSmsAtomic(async () => {
+        const cfg = await loadSmsConfig();
+        const pkg: ServerSmsPackage = {
+          id: `sms_pkg_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+          name,
+          description,
+          credits,
+          priceTZS,
+          active,
+          popular,
+          createdAt: new Date().toISOString(),
+        };
+        cfg.packages.push(pkg);
+        await saveSmsConfig(cfg);
+        return cfg.packages;
+      });
+      res.json({ success: true, packages });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.put("/api/vendor/sms/packages/:id", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const pkgId = String(req.params.id || "").trim();
+      const packages = await runSmsAtomic(async () => {
+        const cfg = await loadSmsConfig();
+        const idx = cfg.packages.findIndex((p) => p.id === pkgId);
+        if (idx < 0) {
+          throw new Error("Kifurushi hakijapatikana.");
+        }
+        const prev = cfg.packages[idx];
+        const nextCredits = req.body?.credits !== undefined ? Math.floor(Number(req.body.credits)) : prev.credits;
+        const nextPrice = req.body?.priceTZS !== undefined ? Math.floor(Number(req.body.priceTZS)) : prev.priceTZS;
+        if (!Number.isFinite(nextCredits) || nextCredits <= 0 || nextCredits > 1_000_000) {
+          throw new Error("Idadi ya SMS si sahihi.");
+        }
+        if (!Number.isFinite(nextPrice) || nextPrice < 100 || nextPrice > 100_000_000) {
+          throw new Error("Bei ya TZS si sahihi (angalau TZS 100).");
+        }
+        cfg.packages[idx] = {
+          ...prev,
+          name: typeof req.body?.name === "string" && req.body.name.trim() ? req.body.name.trim().slice(0, 80) : prev.name,
+          description: typeof req.body?.description === "string" ? req.body.description.trim().slice(0, 240) : prev.description,
+          credits: nextCredits,
+          priceTZS: nextPrice,
+          active: req.body?.active !== undefined ? Boolean(req.body.active) : prev.active,
+          popular: req.body?.popular !== undefined ? Boolean(req.body.popular) : prev.popular,
+          updatedAt: new Date().toISOString(),
+        };
+        await saveSmsConfig(cfg);
+        return cfg.packages;
+      });
+      res.json({ success: true, packages });
+    } catch (e: any) {
+      res.status(e.message === "Kifurushi hakijapatikana." ? 404 : 400).json({ error: e.message });
+    }
+  });
+
+  app.delete("/api/vendor/sms/packages/:id", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const pkgId = String(req.params.id || "").trim();
+      const packages = await runSmsAtomic(async () => {
+        const cfg = await loadSmsConfig();
+        const before = cfg.packages.length;
+        cfg.packages = cfg.packages.filter((p) => p.id !== pkgId);
+        if (cfg.packages.length === before) {
+          throw new Error("Kifurushi hakijapatikana.");
+        }
+        await saveSmsConfig(cfg);
+        return cfg.packages;
+      });
+      res.json({ success: true, packages });
+    } catch (e: any) {
+      res.status(e.message === "Kifurushi hakijapatikana." ? 404 : 500).json({ error: e.message });
+    }
+  });
+
+  app.post("/api/vendor/sms/allocate", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    const vendor = requireVendor(req, res);
+    if (!vendor) return;
+    try {
+      const rawTenantId = String(req.body?.tenantId || "").trim();
+      const tenantId = validateTenantId(rawTenantId, "");
+      if (!tenantId) {
+        return res.status(400).json({ error: "Chagua mmiliki wa biashara sahihi." });
+      }
+      const mode: "ADD" | "DEDUCT" = req.body?.mode === "DEDUCT" ? "DEDUCT" : "ADD";
+      const credits = Math.floor(Number(req.body?.credits));
+      const amountTZS = Math.max(0, Math.floor(Number(req.body?.amountTZS) || 0));
+      const note = String(req.body?.note || "").trim().slice(0, 200);
+      const businessName = String(req.body?.businessName || tenantId).trim().slice(0, 100);
+      const ownerName = String(req.body?.ownerName || "").trim().slice(0, 100);
+      const returnToPool = req.body?.returnToPool !== false;
+
+      if (!Number.isFinite(credits) || credits <= 0 || credits > 1_000_000) {
+        return res.status(400).json({ error: "Weka idadi sahihi ya SMS (zaidi ya 0)." });
+      }
+
+      const result = await runSmsAtomic(async () => {
+        const [cfg, ledger] = await Promise.all([loadSmsConfig(), loadSmsLedger()]);
+        const currentBal = Math.max(0, Math.floor(Number(ledger.tenantBalances[tenantId]) || 0));
+
+        if (mode === "ADD") {
+          if (cfg.masterPoolBalance < credits) {
+            throw new Error(
+              `Salio la Pool Kuu halitoshi. Zimebaki SMS ${cfg.masterPoolBalance.toLocaleString()}, unajaribu kugawa ${credits.toLocaleString()}. Ongeza salio la Pool kwanza.`
+            );
+          }
+          cfg.masterPoolBalance -= credits;
+          cfg.totalAllocatedToUsers += credits;
+          const newBal = currentBal + credits;
+          ledger.tenantBalances[tenantId] = newBal;
+          const prevStats = ledger.tenantStats[tenantId] || { totalPurchasedCredits: 0, totalSentCredits: 0 };
+          ledger.tenantStats[tenantId] = {
+            totalPurchasedCredits: (prevStats.totalPurchasedCredits || 0) + credits,
+            totalSentCredits: prevStats.totalSentCredits || 0,
+            lastActivityAt: new Date().toISOString(),
+          };
+          pushSmsTransaction(ledger, {
+            type: "MANUAL_ALLOCATION",
+            tenantId,
+            businessName,
+            ownerName,
+            creditsDelta: credits,
+            balanceAfter: newBal,
+            poolBalanceAfter: cfg.masterPoolBalance,
+            amountTZS: amountTZS || undefined,
+            note: note || `Vendor amegawa SMS ${credits.toLocaleString()}`,
+            createdBy: vendor.username,
+          });
+          await Promise.all([saveSmsConfig(cfg), saveSmsLedger(ledger)]);
+          return { newBalance: newBal, config: sanitizeSmsConfigForVendor(cfg) };
+        }
+
+        // DEDUCT
+        if (currentBal < credits) {
+          throw new Error(
+            `Mmiliki huyu ana salio la SMS ${currentBal.toLocaleString()} pekee. Huwezi kupunguza ${credits.toLocaleString()}.`
+          );
+        }
+        const newBal = currentBal - credits;
+        ledger.tenantBalances[tenantId] = newBal;
+        if (returnToPool) {
+          cfg.masterPoolBalance += credits;
+          cfg.totalAllocatedToUsers = Math.max(0, cfg.totalAllocatedToUsers - credits);
+        }
+        const prevStats = ledger.tenantStats[tenantId] || { totalPurchasedCredits: 0, totalSentCredits: 0 };
+        ledger.tenantStats[tenantId] = {
+          ...prevStats,
+          lastActivityAt: new Date().toISOString(),
+        };
+        pushSmsTransaction(ledger, {
+          type: "MANUAL_DEDUCTION",
+          tenantId,
+          businessName,
+          ownerName,
+          creditsDelta: -credits,
+          balanceAfter: newBal,
+          poolBalanceAfter: cfg.masterPoolBalance,
+          note: note || (returnToPool ? "SMS zimepunguzwa na kurudishwa Pool Kuu" : "SMS zimepunguzwa na Vendor"),
+          createdBy: vendor.username,
+        });
+        await Promise.all([saveSmsConfig(cfg), saveSmsLedger(ledger)]);
+        return { newBalance: newBal, config: sanitizeSmsConfigForVendor(cfg) };
+      });
+
+      res.json({ success: true, ...result });
+    } catch (e: any) {
+      res.status(400).json({ error: e.message || "Imeshindwa kugawa SMS." });
+    }
+  });
+
+  app.post("/api/vendor/sms/test", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (!requireVendor(req, res)) return;
+    try {
+      const phone = normalizeSmsPhone(req.body?.phone || "");
+      const message = String(req.body?.message || "Nexus POS: Majaribio ya muunganisho wa SMS Aggregator yamefanikiwa!").trim().slice(0, 320);
+      if (!phone) {
+        return res.status(400).json({ error: "Weka namba sahihi ya simu ya majaribio (mfano: 0754123456)." });
+      }
+      const cfg = await loadSmsConfig();
+      const creds = resolveSmsRuntimeCredentials(cfg);
+      if (!creds.isConfigured) {
+        return res.status(400).json({ error: "Kamilisha API credentials na Sender ID kabla ya kufanya majaribio." });
+      }
+      const dispatch = await dispatchSmsViaAggregator(creds, phone, message);
+      if (!dispatch.ok) {
+        return res.status(502).json({ success: false, error: dispatch.error || "SMS ya majaribio imeshindikana." });
+      }
+      res.json({ success: true, message: `SMS ya majaribio imetumwa kwenda +${phone} kupitia ${getSmsProviderLabel(creds.provider)}.` });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  // --- TENANT (BUSINESS OWNER) SMS WALLET, PACKAGE PURCHASE & SEND PROXY ---
+  app.get("/api/sms/wallet", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    const tenantId = resolveAuthorizedTenantId(req, res, undefined, { allowUnauthDefault: false });
+    if (!tenantId) return;
+    try {
+      const [cfg, ledger, globalSettings] = await Promise.all([
+        loadSmsConfig(),
+        loadSmsLedger(),
+        getGlobalServerSettings(),
+      ]);
+      const creds = resolveSmsRuntimeCredentials(cfg);
+      const daliPayCreds = resolveDaliPayRuntimeCredentials(globalSettings?.daliPayConfig);
+      const balance = Math.max(0, Math.floor(Number(ledger.tenantBalances[tenantId]) || 0));
+      const transactions = ledger.transactions.filter((t: any) => t.tenantId === tenantId).slice(0, 100);
+      const pendingOrders = Object.values(ledger.pendingOrders)
+        .filter((o: any) => o.tenantId === tenantId)
+        .sort((a: any, b: any) => String(b.createdAt).localeCompare(String(a.createdAt)))
+        .slice(0, 20);
+
+      res.json({
+        balance,
+        platformSmsReady: Boolean(creds.enabled && creds.isConfigured),
+        dalipayConfigured: daliPayCreds.isConfigured,
+        senderId: creds.senderId || "NEXUS",
+        providerLabel: getSmsProviderLabel(creds.provider),
+        masterPoolAvailable: cfg.masterPoolBalance,
+        packages: cfg.packages.filter((p) => p.active),
+        transactions,
+        pendingOrders,
+      });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message || "Imeshindwa kupakia salio la SMS." });
+    }
+  });
+
+  app.post("/api/sms/purchase/initiate", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    const tenantId = resolveAuthorizedTenantId(req, res, req.body?.tenantId, { allowUnauthDefault: false });
+    if (!tenantId) return;
+    try {
+      const packageId = String(req.body?.packageId || "").trim();
+      const phone = req.body?.phone;
+      const requestedProvider = req.body?.provider;
+      const businessName = String(req.body?.businessName || authUser.username || "Nexus POS Business").slice(0, 100);
+      const ownerName = String(req.body?.customerName || authUser.username || "Business Owner").slice(0, 80);
+
+      const accountNumber = formatTanzaniaAccountNumber(phone);
+      if (!accountNumber) {
+        return res.status(400).json({
+          error: "Namba ya simu si sahihi. Weka namba ya Tanzania yenye tarakimu 10 ikianza na 0 (mfano: 0754123456).",
+        });
+      }
+
+      const [cfg, globalSettings] = await Promise.all([loadSmsConfig(), getGlobalServerSettings()]);
+      const pkg = cfg.packages.find((p) => p.id === packageId && p.active);
+      if (!pkg) {
+        return res.status(404).json({ error: "Kifurushi cha SMS hakijapatikana au kimezimwa." });
+      }
+      if (cfg.masterPoolBalance < pkg.credits) {
+        return res.status(409).json({
+          error: "Samahani, salio la SMS kwenye mfumo mkuu halitoshi kwa kifurushi hiki kwa sasa. Tafadhali wasiliana na Vendor.",
+        });
+      }
+
+      const creds = resolveDaliPayRuntimeCredentials(globalSettings?.daliPayConfig);
+      if (!creds.isConfigured) {
+        return res.status(503).json({
+          error: "Malipo ya simu (DaliPay) bado hayajaunganishwa na Vendor. Tafadhali wasiliana na msimamizi wa mfumo.",
+        });
+      }
+
+      // Compute price and credits strictly from server-side package definition
+      const authoritativeAmount = Math.max(100, Math.floor(Number(pkg.priceTZS)));
+      const authoritativeCredits = Math.max(1, Math.floor(Number(pkg.credits)));
+      const provider = resolveDaliPayProvider(accountNumber, requestedProvider);
+      const channel = mapProviderToChannel(provider);
+      const externalId = `SMS-${generateDaliPayExternalId().slice(4)}`;
+      const callbackUrl = buildCallbackUrl(req, globalSettings?.daliPayConfig?.callbackUrl);
+      const collectionUrl = `${creds.baseUrl}/api/v1/collections`;
+      const safeEndpoint = assertSafeExternalUrl(collectionUrl);
+
+      const dalipayRes = await fetchWithTimeout(
+        safeEndpoint.toString(),
+        {
+          method: "POST",
+          headers: buildDaliPayHeaders(creds),
+          body: JSON.stringify({
+            account_number: accountNumber,
+            amount: authoritativeAmount,
+            currency: "TZS",
+            provider,
+            external_id: externalId,
+            customer_name: ownerName,
+            callback_url: callbackUrl,
+            webhook_url: callbackUrl,
+          }),
+        },
+        15000
+      );
+
+      const dalipayData: any = await dalipayRes.json().catch(() => ({}));
+      if (!dalipayRes.ok) {
+        const errMsg = dalipayData?.message || dalipayData?.error || `DaliPay ilikataa ombi (HTTP ${dalipayRes.status}).`;
+        return res.status(dalipayRes.status >= 400 && dalipayRes.status < 500 ? 400 : 502).json({ error: errMsg });
+      }
+
+      const d = dalipayData?.data || dalipayData || {};
+      const uuid = d.uuid || d.id || "";
+      const dalipayReference = d.reference || "";
+      const rawStatus = d.status || dalipayData?.status || "PENDING";
+      const normalizedStatus = normalizeDaliPayStatus(rawStatus);
+
+      const orderRecord = {
+        reference: externalId,
+        externalId,
+        uuid,
+        dalipayReference,
+        tenantId,
+        businessName,
+        ownerName,
+        packageId: pkg.id,
+        packageName: pkg.name,
+        credits: authoritativeCredits,
+        amountTZS: authoritativeAmount,
+        phone: accountNumber,
+        provider,
+        status: normalizedStatus === "COMPLETED" ? "PENDING" : normalizedStatus,
+        failureReason: null,
+        createdAt: new Date().toISOString(),
+      };
+
+      await runSmsAtomic(async () => {
+        const ledger = await loadSmsLedger();
+        ledger.pendingOrders[externalId] = orderRecord;
+        await saveSmsLedger(ledger);
+      });
+
+      const txRecord = {
+        id: `tx_${Date.now()}`,
+        reference: externalId,
+        externalId,
+        uuid,
+        dalipayReference,
+        amount: authoritativeAmount,
+        currency: "TZS",
+        phone: accountNumber,
+        provider,
+        channel,
+        status: normalizedStatus,
+        rawStatus,
+        failureReason: null,
+        purpose: "SMS_PACKAGE",
+        packageId: pkg.id,
+        packageName: pkg.name,
+        smsCredits: authoritativeCredits,
+        plan: `SMS_${authoritativeCredits}`,
+        tenantId,
+        businessName,
+        userId: authUser.userId,
+        username: authUser.username,
+        customerName: ownerName,
+        subscriptionApplied: false,
+        createdAt: new Date().toISOString(),
+        externalTransactionId: dalipayReference || uuid,
+      };
+      await saveDaliPayTransaction(txRecord);
+
+      let newBalance: number | undefined;
+      if (normalizedStatus === "COMPLETED") {
+        txRecord.subscriptionApplied = true;
+        await saveDaliPayTransaction(txRecord);
+        const done = await completeSmsPackageOrder(externalId, txRecord);
+        newBalance = done.newBalance;
+      }
+
+      res.json({
+        success: true,
+        reference: externalId,
+        provider,
+        accountNumber,
+        amount: authoritativeAmount,
+        credits: authoritativeCredits,
+        packageName: pkg.name,
+        status: normalizedStatus,
+        newBalance,
+        message: `Ombi la malipo ya ${pkg.name} (TZS ${authoritativeAmount.toLocaleString()}) limetumwa kwa ${accountNumber}. Weka PIN kwenye simu yako kuthibitisha.`,
+      });
+    } catch (e: any) {
+      console.error("[SMS Purchase Initiate] Error:", e);
+      res.status(502).json({ error: e.message || "Imeshindwa kuanzisha malipo ya kifurushi cha SMS." });
+    }
+  });
+
+  app.get("/api/sms/purchase/status/:reference", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    try {
+      const reference = String(req.params.reference || "").trim();
+      const ledger = await loadSmsLedger();
+      const order = ledger.pendingOrders[reference];
+      if (!order) {
+        return res.status(404).json({ error: "Oda ya SMS haijapatikana." });
+      }
+      if (!isVendorSession(authUser) && order.tenantId !== authUser.tenantId) {
+        return res.status(403).json({ error: "Huna ruhusa ya kuona oda hii." });
+      }
+
+      if (order.status === "PENDING") {
+        const globalSettings = await getGlobalServerSettings();
+        const creds = resolveDaliPayRuntimeCredentials(globalSettings?.daliPayConfig);
+        if (creds.isConfigured) {
+          try {
+            const statusUrl = order.uuid
+              ? `${creds.baseUrl}/api/v1/collections/${encodeURIComponent(order.uuid)}/status`
+              : `${creds.baseUrl}/api/v1/collections/${encodeURIComponent(order.externalId || order.reference)}/status`;
+            const safeUrl = assertSafeExternalUrl(statusUrl);
+            const statusRes = await fetchWithTimeout(
+              safeUrl.toString(),
+              { method: "GET", headers: buildDaliPayHeaders(creds) },
+              10000
+            );
+            if (statusRes.ok) {
+              const payload: any = await statusRes.json().catch(() => ({}));
+              const dataNode = Array.isArray(payload?.data) ? payload.data[0] : (payload?.data || payload);
+              if (dataNode) {
+                const nextStatus = normalizeDaliPayStatus(dataNode.status || payload?.status);
+                if (dataNode.failure_reason) order.failureReason = dataNode.failure_reason;
+                if (dataNode.reference) order.dalipayReference = dataNode.reference;
+                if (nextStatus === "COMPLETED") {
+                  await completeSmsPackageOrder(reference, { dalipayReference: dataNode.reference });
+                } else if (nextStatus === "FAILED" || nextStatus === "CANCELLED") {
+                  await runSmsAtomic(async () => {
+                    const latest = await loadSmsLedger();
+                    if (latest.pendingOrders[reference] && latest.pendingOrders[reference].status === "PENDING") {
+                      latest.pendingOrders[reference].status = nextStatus;
+                      latest.pendingOrders[reference].failureReason = dataNode.failure_reason || null;
+                      await saveSmsLedger(latest);
+                    }
+                  });
+                }
+                const txs = await getDaliPayTransactions();
+                const txMatch = txs.find((t: any) => t.reference === reference || t.externalId === reference);
+                if (txMatch) {
+                  txMatch.status = nextStatus;
+                  if (dataNode.failure_reason) txMatch.failureReason = dataNode.failure_reason;
+                  if (dataNode.reference) txMatch.dalipayReference = dataNode.reference;
+                  if (nextStatus === "COMPLETED") {
+                    txMatch.subscriptionApplied = true;
+                    txMatch.completedAt = new Date().toISOString();
+                  }
+                  await saveDaliPayTransaction(txMatch);
+                }
+              }
+            }
+          } catch (pollErr: any) {
+            console.warn("[SMS Order Poll] Warning:", pollErr?.message || pollErr);
+          }
+        }
+      }
+
+      const freshLedger = await loadSmsLedger();
+      const freshOrder = freshLedger.pendingOrders[reference] || order;
+      const walletBalance = Math.max(0, Math.floor(Number(freshLedger.tenantBalances[order.tenantId]) || 0));
+      res.json({
+        status: freshOrder.status,
+        order: freshOrder,
+        walletBalance,
+      });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.post("/api/sms/send", async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+    const tenantId = resolveAuthorizedTenantId(req, res, req.body?.tenantId, { allowUnauthDefault: false });
+    if (!tenantId) return;
+    try {
+      const message = String(req.body?.message || "").trim();
+      const rawRecipients: string[] = Array.isArray(req.body?.recipients)
+        ? req.body.recipients.map((r: any) => String(r || "").trim())
+        : [];
+      const businessName = String(req.body?.businessName || "").trim().slice(0, 100);
+
+      if (!message) {
+        return res.status(400).json({ error: "Ujumbe wa SMS hauwezi kuwa mtupu." });
+      }
+      if (message.length > 960) {
+        return res.status(400).json({ error: "Ujumbe ni mrefu mno (upeo herufi 960)." });
+      }
+      const normalizedRecipients = Array.from(
+        new Set(rawRecipients.map(normalizeSmsPhone).filter((p): p is string => Boolean(p)))
+      ).slice(0, 200);
+
+      if (normalizedRecipients.length === 0) {
+        return res.status(400).json({ error: "Hakuna namba sahihi ya simu iliyopatikana." });
+      }
+
+      const cfg = await loadSmsConfig();
+      const creds = resolveSmsRuntimeCredentials(cfg);
+      if (!creds.enabled || !creds.isConfigured) {
+        return res.status(503).json({
+          error: "Huduma ya SMS kwenye mfumo mkuu bado haijaunganishwa na Vendor. Tafadhali wasiliana na msimamizi.",
+        });
+      }
+
+      const segments = calculateSmsSegments(message);
+      const totalCreditsNeeded = normalizedRecipients.length * segments;
+
+      // Atomically reserve/deduct credits BEFORE external calls to eliminate double-spend races
+      const reservation = await runSmsAtomic(async () => {
+        const ledger = await loadSmsLedger();
+        const currentBal = Math.max(0, Math.floor(Number(ledger.tenantBalances[tenantId]) || 0));
+        if (currentBal < totalCreditsNeeded) {
+          return { ok: false as const, currentBal };
+        }
+        const nextBal = currentBal - totalCreditsNeeded;
+        ledger.tenantBalances[tenantId] = nextBal;
+        const prevStats = ledger.tenantStats[tenantId] || { totalPurchasedCredits: 0, totalSentCredits: 0 };
+        ledger.tenantStats[tenantId] = {
+          totalPurchasedCredits: prevStats.totalPurchasedCredits || 0,
+          totalSentCredits: (prevStats.totalSentCredits || 0) + totalCreditsNeeded,
+          lastActivityAt: new Date().toISOString(),
+        };
+        pushSmsTransaction(ledger, {
+          type: "SMS_SENT",
+          tenantId,
+          businessName: businessName || tenantId,
+          ownerName: authUser.username,
+          creditsDelta: -totalCreditsNeeded,
+          balanceAfter: nextBal,
+          recipientCount: normalizedRecipients.length,
+          segmentsPerMessage: segments,
+          messagePreview: message.slice(0, 80),
+          note: `Ujumbe kwa wapokeaji ${normalizedRecipients.length} (${segments} sehemu kila mmoja)`,
+          createdBy: authUser.username,
+        });
+        await saveSmsLedger(ledger);
+        return { ok: true as const, balanceAfterReserve: nextBal };
+      });
+
+      if (!reservation.ok) {
+        return res.status(402).json({
+          error: `Salio lako la SMS halitoshi. Unahitaji SMS ${totalCreditsNeeded} lakini umebakiwa na SMS ${reservation.currentBal}. Tafadhali nunua kifurushi cha SMS kwenye Settings.`,
+          balance: reservation.currentBal,
+          required: totalCreditsNeeded,
+        });
+      }
+
+      const results: Array<{ phone: string; ok: boolean; error?: string }> = [];
+      let sentCount = 0;
+      let failedCount = 0;
+
+      for (const phone of normalizedRecipients) {
+        const r = await dispatchSmsViaAggregator(creds, phone, message);
+        results.push({ phone, ok: r.ok, error: r.error });
+        if (r.ok) sentCount += 1;
+        else failedCount += 1;
+      }
+
+      const creditsActuallyUsed = sentCount * segments;
+      const refundCredits = failedCount * segments;
+
+      const finalBalance = await runSmsAtomic(async () => {
+        const [latestCfg, ledger] = await Promise.all([loadSmsConfig(), loadSmsLedger()]);
+        let bal = Math.max(0, Math.floor(Number(ledger.tenantBalances[tenantId]) || 0));
+
+        if (refundCredits > 0) {
+          bal += refundCredits;
+          ledger.tenantBalances[tenantId] = bal;
+          const prevStats = ledger.tenantStats[tenantId] || { totalPurchasedCredits: 0, totalSentCredits: 0 };
+          ledger.tenantStats[tenantId] = {
+            totalPurchasedCredits: prevStats.totalPurchasedCredits || 0,
+            totalSentCredits: Math.max(0, (prevStats.totalSentCredits || 0) - refundCredits),
+            lastActivityAt: new Date().toISOString(),
+          };
+          pushSmsTransaction(ledger, {
+            type: "SMS_REFUND",
+            tenantId,
+            businessName: businessName || tenantId,
+            ownerName: authUser.username,
+            creditsDelta: refundCredits,
+            balanceAfter: bal,
+            recipientCount: failedCount,
+            segmentsPerMessage: segments,
+            note: `SMS ${refundCredits} zimerudishwa kwa namba ${failedCount} zilizoshindwa kutuma`,
+            createdBy: "SYSTEM_REFUND",
+          });
+        }
+        if (creditsActuallyUsed > 0) {
+          latestCfg.totalSentViaPool += creditsActuallyUsed;
+          await saveSmsConfig(latestCfg);
+        }
+        await saveSmsLedger(ledger);
+        return bal;
+      });
+
+      if (sentCount === 0) {
+        return res.status(502).json({
+          success: false,
+          sentCount: 0,
+          failedCount,
+          creditsUsed: 0,
+          refundedCredits: refundCredits,
+          newBalance: finalBalance,
+          segments,
+          results,
+          error: results[0]?.error || "Imeshindwa kutuma SMS. Salio lako limerudishwa.",
+        });
+      }
+
+      res.json({
+        success: true,
+        sentCount,
+        failedCount,
+        creditsUsed: creditsActuallyUsed,
+        refundedCredits: refundCredits,
+        newBalance: finalBalance,
+        segments,
+        results,
+      });
+    } catch (e: any) {
+      console.error("[SMS Send Proxy] Error:", e);
+      res.status(500).json({ error: e.message || "Hitilafu wakati wa kutuma SMS." });
     }
   });
 
@@ -5853,6 +8151,117 @@ async function startServer() {
     }
   });
 
+  const PLACEHOLDER_REGISTRATION_EMAILS = new Set([
+    "contact@nexuspos.com",
+    "hq@nexuspos.co.tz",
+    "admin@nexuspos.com",
+    "vendor@nexuspos.com",
+    "info@nexuspos.co.tz",
+  ]);
+  const PLACEHOLDER_REGISTRATION_PHONES = new Set([
+    "1234567890",
+    "0000000000",
+    "0754000000",
+  ]);
+
+  function normalizePhoneForUniqueness(raw: unknown): string {
+    const digits = String(raw || "").replace(/\D+/g, "");
+    if (!digits || digits.length < 7) return "";
+    // Normalize Tanzania country code variations (e.g., +255754..., 255754..., 754...) to 0754...
+    if (digits.startsWith("255") && digits.length >= 12) return "0" + digits.slice(3);
+    if (digits.length === 9 && /^[67]\d{8}$/.test(digits)) return "0" + digits;
+    return digits;
+  }
+
+  function normalizeEmailForUniqueness(raw: unknown): string {
+    const clean = String(raw || "").trim().toLowerCase();
+    if (!clean || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) return "";
+    if (PLACEHOLDER_REGISTRATION_EMAILS.has(clean)) return "";
+    return clean;
+  }
+
+  async function findRegistrationConflict(
+    allParts: Array<{ tenantId: string; businessType: string; filePath: string }>,
+    candidate: { username?: string; email?: string; phone?: string }
+  ): Promise<{ code: string; error: string } | null> {
+    const cleanUsername = String(candidate.username || "").toLowerCase().trim();
+    const cleanEmail = normalizeEmailForUniqueness(candidate.email);
+    const cleanPhone = normalizePhoneForUniqueness(candidate.phone);
+    const checkPhone = Boolean(cleanPhone && !PLACEHOLDER_REGISTRATION_PHONES.has(cleanPhone));
+
+    for (const ep of allParts) {
+      try {
+        const content = await fs.promises.readFile(ep.filePath, "utf-8");
+        const parsed = JSON.parse(content || "{}");
+        const uList: any[] = Array.isArray(parsed.users) ? parsed.users : [];
+        const isDefaultPart = ep.tenantId === DEFAULT_TENANT_ID;
+
+        for (const u of uList) {
+          if (!u || typeof u !== "object") continue;
+          const uName = String(u.username || "").toLowerCase().trim();
+          const uRole = String(u.role || "").toUpperCase();
+
+          if (cleanUsername && uName === cleanUsername) {
+            return {
+              code: "USERNAME_ALREADY_EXISTS",
+              error: `Jina la mtumiaji "${cleanUsername}" tayari lipo. Tafadhali chagua jina lingine.`,
+            };
+          }
+
+          if (uRole === "VENDOR" || uName === "vendor") continue;
+
+          if (cleanEmail) {
+            const uEmail = normalizeEmailForUniqueness(u.email);
+            const uSubEmail = normalizeEmailForUniqueness(u.userSubscription?.customerEmail);
+            if (uEmail === cleanEmail || uSubEmail === cleanEmail) {
+              return {
+                code: "EMAIL_ALREADY_REGISTERED",
+                error: "Barua pepe (email) hii tayari imetumika kufungua akaunti nyingine. Tafadhali tumia email nyingine au ingia kwenye akaunti yako.",
+              };
+            }
+          }
+
+          if (checkPhone) {
+            const uPhone = normalizePhoneForUniqueness(u.phone);
+            const uSubPhone = normalizePhoneForUniqueness(u.userSubscription?.customerPhone);
+            if (uPhone === cleanPhone || uSubPhone === cleanPhone) {
+              return {
+                code: "PHONE_ALREADY_REGISTERED",
+                error: "Namba hii ya simu tayari imetumika kufungua akaunti nyingine. Tafadhali tumia namba nyingine au ingia kwenye akaunti yako.",
+              };
+            }
+          }
+        }
+
+        if (!isDefaultPart && parsed.settings && typeof parsed.settings === "object") {
+          if (cleanEmail) {
+            const sEmail = normalizeEmailForUniqueness(parsed.settings.storeEmail);
+            const sSubEmail = normalizeEmailForUniqueness(parsed.settings.subscription?.customerEmail);
+            if (sEmail === cleanEmail || sSubEmail === cleanEmail) {
+              return {
+                code: "EMAIL_ALREADY_REGISTERED",
+                error: "Barua pepe (email) hii tayari imetumika kufungua akaunti nyingine. Tafadhali tumia email nyingine au ingia kwenye akaunti yako.",
+              };
+            }
+          }
+
+          if (checkPhone) {
+            const sPhone = normalizePhoneForUniqueness(parsed.settings.storePhone);
+            const sSubPhone = normalizePhoneForUniqueness(parsed.settings.subscription?.customerPhone);
+            if (sPhone === cleanPhone || sSubPhone === cleanPhone) {
+              return {
+                code: "PHONE_ALREADY_REGISTERED",
+                error: "Namba hii ya simu tayari imetumika kufungua akaunti nyingine. Tafadhali tumia namba nyingine au ingia kwenye akaunti yako.",
+              };
+            }
+          }
+        }
+      } catch {}
+    }
+
+    return null;
+  }
+
   // Customer / Business Self-Registration Endpoint (creates isolated tenant + requires verified Email OTP token)
   app.post("/api/auth/register-business", async (req, res) => {
     res.setHeader("Content-Type", "application/json");
@@ -5860,13 +8269,19 @@ async function startServer() {
       pruneExpiredRegistrationOtps();
       const { businessName, businessType, ownerName, phone, email, address, username, password, plan, emailVerificationToken } = req.body;
 
-      if (!businessName || !username || !password || !phone || !email) {
-        return res.status(400).json({ error: "Tafadhali jaza taarifa zote muhimu: Jina la duka, simu, barua pepe, jina la mtumiaji na nenosiri." });
+      const cleanAddress = String(address || "").trim().slice(0, 240);
+      if (!businessName || !username || !password || !phone || !email || !cleanAddress) {
+        return res.status(400).json({ error: "Tafadhali jaza taarifa zote muhimu: Jina la duka, eneo/mtaa (location), simu, barua pepe, jina la mtumiaji na nenosiri." });
       }
 
       const cleanEmail = String(email || "").trim().toLowerCase();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) || cleanEmail.length > 160) {
         return res.status(400).json({ error: "Tafadhali ingiza anwani sahihi ya barua pepe (email address)." });
+      }
+
+      const regPwdCheck = validateStrongPassword(String(password || ""), "sw");
+      if (!regPwdCheck.valid) {
+        return res.status(400).json({ error: regPwdCheck.error, code: "WEAK_PASSWORD" });
       }
 
       const platformSettings = await getGlobalServerSettings();
@@ -5896,17 +8311,15 @@ async function startServer() {
         return res.status(400).json({ error: 'Jina la mtumiaji "vendor" limehifadhiwa kwa ajili ya mtoa mfumo.' });
       }
 
-      // Check username uniqueness across all registered tenants so login lookup remains unambiguous
+      // Check username, email, and phone uniqueness across all registered tenants
       const allParts = await listAllTenantPartitions();
-      for (const ep of allParts) {
-        try {
-          const content = await fs.promises.readFile(ep.filePath, "utf-8");
-          const parsed = JSON.parse(content || "{}");
-          const uList: any[] = Array.isArray(parsed.users) ? parsed.users : [];
-          if (uList.some((u: any) => String(u?.username || "").toLowerCase().trim() === cleanUsername)) {
-            return res.status(400).json({ error: `Jina la mtumiaji "${cleanUsername}" tayari lipo. Tafadhali chagua jina lingine.` });
-          }
-        } catch {}
+      const conflict = await findRegistrationConflict(allParts, {
+        username: cleanUsername,
+        email: cleanEmail,
+        phone: String(phone || ""),
+      });
+      if (conflict) {
+        return res.status(400).json({ error: conflict.error, code: conflict.code });
       }
 
       // Allocate a dedicated isolated tenantId for this business owner
@@ -5919,6 +8332,7 @@ async function startServer() {
         sales: [],
         customers: [],
         expenses: [],
+        logs: [],
         settings: { businessType: safeBType, tenantId: newTenantId }
       };
 
@@ -5971,7 +8385,7 @@ async function startServer() {
         phone: phone,
         email: cleanEmail,
         emailVerified: requireRegistrationOtp,
-        address: address || "",
+        address: cleanAddress,
         password: hashedPassword,
         active: true,
         requiresPasswordChange: false,
@@ -5989,14 +8403,26 @@ async function startServer() {
 
       storeData.users.push(newAdminUser);
 
+      const initialTenantBranches = createDefaultTenantBranches({
+        tenantId: newTenantId,
+        storeName: businessName,
+        phone,
+        email: cleanEmail,
+        address: cleanAddress,
+        managerName: ownerName || cleanUsername,
+        createdAt: nowIso,
+      });
+
       const newSettings = {
         ...(storeData.settings || {}),
         tenantId: newTenantId,
         storeName: businessName,
-        storePhone: phone,
-        storeEmail: email || "contact@nexuspos.com",
-        storeAddress: address || "Tanzania",
+        storePhone: String(phone || "").trim(),
+        storeEmail: cleanEmail,
+        storeAddress: cleanAddress,
         businessType: safeBType,
+        branches: initialTenantBranches,
+        activeBranchId: initialTenantBranches[0].id,
         defaultTrialDays: vendorTrialDays,
         subscriptionPricing: platformSettings?.subscriptionPricing || {
           monthlyFeeTZS: 30000,
@@ -7928,29 +10354,31 @@ async function startServer() {
         });
       }
 
-      // Check username availability across ALL tenants BEFORE sending OTP
-      if (rawUsername) {
-        if (rawUsername === "vendor") {
+      const rawPhone = String(req.body?.phone || "").trim();
+
+      // Check username, email, and phone uniqueness across ALL tenants BEFORE sending OTP
+      if (rawUsername === "vendor") {
+        return res.status(400).json({
+          success: false,
+          code: "USERNAME_RESERVED",
+          error: 'Jina la mtumiaji "vendor" limehifadhiwa kwa ajili ya mtoa mfumo.',
+        });
+      }
+      try {
+        const allParts = await listAllTenantPartitions();
+        const conflict = await findRegistrationConflict(allParts, {
+          username: rawUsername || undefined,
+          email: rawEmail,
+          phone: rawPhone || undefined,
+        });
+        if (conflict) {
           return res.status(400).json({
             success: false,
-            error: 'Jina la mtumiaji "vendor" limehifadhiwa kwa ajili ya mtoa mfumo.',
+            code: conflict.code,
+            error: conflict.error,
           });
         }
-        try {
-          const allParts = await listAllTenantPartitions();
-          for (const ep of allParts) {
-            const raw = await fs.promises.readFile(ep.filePath, "utf-8");
-            const store = JSON.parse(raw || "{}");
-            const usersList: any[] = Array.isArray(store?.users) ? store.users : [];
-            if (usersList.some((u: any) => String(u?.username || "").toLowerCase().trim() === rawUsername)) {
-              return res.status(400).json({
-                success: false,
-                error: `Jina la mtumiaji "${rawUsername}" tayari lipo. Tafadhali chagua jina lingine.`,
-              });
-            }
-          }
-        } catch {}
-      }
+      } catch {}
 
       // Enforce per-email resend cooldown (60 seconds)
       const existingRec = registrationOtpStore.get(rawEmail);
@@ -8237,10 +10665,12 @@ async function startServer() {
       if (!rawEmail || !resetToken) {
         return res.status(400).json({ success: false, error: "Taarifa za uthibitisho hazijakamilika." });
       }
-      if (newPassword.length < 6 || newPassword.length > 128) {
+      const resetPwdCheck = validateStrongPassword(newPassword, "sw");
+      if (!resetPwdCheck.valid) {
         return res.status(400).json({
           success: false,
-          error: "Neno la siri jipya lazima liwe na kati ya herufi 6 na 128.",
+          error: resetPwdCheck.error,
+          code: "WEAK_PASSWORD",
         });
       }
       if (confirmPassword !== undefined && newPassword !== confirmPassword) {
@@ -8403,6 +10833,9 @@ async function startServer() {
         ownerName: string;
         username: string;
         safeUser: any;
+        branches?: any[];
+        activeBranchId?: string;
+        storeAddress?: string;
       }
 
       const ALL_SYSTEM_B_TYPES = ['RETAIL', 'CAR_WASH', 'RESTAURANT', 'PHARMACY', 'STATIONERY', 'MICROFINANCE'];
@@ -8461,6 +10894,27 @@ async function startServer() {
                     store?.settings?.storeName ||
                     `Biashara (${effectiveBType})`
                   );
+              const filteredBranches = Array.isArray(store?.settings?.branches)
+                ? store.settings.branches
+                    .filter((b: any) => {
+                      if (!b || typeof b !== "object" || !b.id) return false;
+                      const bt = typeof b.tenantId === "string" ? b.tenantId.trim() : "";
+                      if (bt && bt !== resolvedTenantId) return false;
+                      return true;
+                    })
+                    .map((b: any) => ({ ...b, tenantId: resolvedTenantId }))
+                : [];
+              const candidateBranches =
+                filteredBranches.length > 0
+                  ? filteredBranches
+                  : createDefaultTenantBranches({
+                      tenantId: resolvedTenantId,
+                      storeName: found.businessName || store?.settings?.storeName,
+                      phone: store?.settings?.storePhone || found.phone,
+                      email: store?.settings?.storeEmail || found.email,
+                      address: store?.settings?.storeAddress || found.address,
+                      managerName: found.name || found.username,
+                    });
               matches.push({
                 tenantId: resolvedTenantId,
                 businessType: effectiveBType,
@@ -8468,6 +10922,13 @@ async function startServer() {
                 ownerName: String(found.name || found.username || "Owner"),
                 username: String(found.username || cleanUsername),
                 safeUser,
+                branches: candidateBranches,
+                activeBranchId: String(
+                  candidateBranches.some((b: any) => b.id === store?.settings?.activeBranchId)
+                    ? store?.settings?.activeBranchId
+                    : candidateBranches[0].id
+                ),
+                storeAddress: String(store?.settings?.storeAddress || found.address || ""),
               });
             }
           }
@@ -8539,6 +11000,9 @@ async function startServer() {
         businessType: chosen.businessType,
         tenantId: chosen.tenantId,
         token,
+        ...(Array.isArray(chosen.branches) && chosen.branches.length > 0 ? { branches: chosen.branches } : {}),
+        ...(chosen.activeBranchId ? { activeBranchId: chosen.activeBranchId } : {}),
+        ...(chosen.storeAddress ? { storeAddress: chosen.storeAddress } : {}),
       });
     } catch (e: any) {
       res.status(500).json({ success: false, error: e.message || "Login failed" });
@@ -8742,6 +11206,9 @@ async function startServer() {
         ownerName: string;
         username: string;
         safeUser: any;
+        branches?: any[];
+        activeBranchId?: string;
+        storeAddress?: string;
       }
 
       const matches: GoogleLoginCandidate[] = [];
@@ -8810,6 +11277,28 @@ async function startServer() {
                 `Biashara (${effectiveBType})`
             );
 
+            const filteredGoogleBranches = Array.isArray(storeSettings.branches)
+              ? storeSettings.branches
+                  .filter((b: any) => {
+                    if (!b || typeof b !== "object" || !b.id) return false;
+                    const bt = typeof b.tenantId === "string" ? b.tenantId.trim() : "";
+                    if (bt && bt !== resolvedTenantId) return false;
+                    return true;
+                  })
+                  .map((b: any) => ({ ...b, tenantId: resolvedTenantId }))
+              : [];
+            const candidateBranches =
+              filteredGoogleBranches.length > 0
+                ? filteredGoogleBranches
+                : createDefaultTenantBranches({
+                    tenantId: resolvedTenantId,
+                    storeName: u.businessName || storeSettings.storeName,
+                    phone: storeSettings.storePhone || u.phone,
+                    email: storeSettings.storeEmail || u.email,
+                    address: storeSettings.storeAddress || u.address,
+                    managerName: u.name || u.username,
+                  });
+
             matches.push({
               tenantId: resolvedTenantId,
               businessType: effectiveBType,
@@ -8817,6 +11306,13 @@ async function startServer() {
               ownerName: String(u.name || u.username || "Owner"),
               username: String(u.username || ""),
               safeUser,
+              branches: candidateBranches,
+              activeBranchId: String(
+                candidateBranches.some((b: any) => b.id === storeSettings.activeBranchId)
+                  ? storeSettings.activeBranchId
+                  : candidateBranches[0].id
+              ),
+              storeAddress: String(storeSettings.storeAddress || u.address || ""),
             });
           }
         } catch {
@@ -8874,6 +11370,9 @@ async function startServer() {
         businessType: chosen.businessType,
         tenantId: chosen.tenantId,
         token,
+        ...(Array.isArray(chosen.branches) && chosen.branches.length > 0 ? { branches: chosen.branches } : {}),
+        ...(chosen.activeBranchId ? { activeBranchId: chosen.activeBranchId } : {}),
+        ...(chosen.storeAddress ? { storeAddress: chosen.storeAddress } : {}),
       });
     } catch (e: any) {
       res.status(500).json({ success: false, error: e?.message || "Google login failed." });
@@ -8991,19 +11490,30 @@ async function startServer() {
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("Connection", "keep-alive");
-    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("X-Accel-Buffering", "no");
+
+    const authUser: AuthTokenPayload | null = (req as any).authUser || null;
+    const entry: SseClientEntry = {
+      res,
+      tenantId: authUser ? validateTenantId(authUser.tenantId, DEFAULT_TENANT_ID) : null,
+      isVendor: isVendorSession(authUser),
+    };
 
     // Register this client
-    clients.push(res);
+    clients.push(entry);
 
     // Keep-alive heartbeat every 20 seconds
     const heartbeat = setInterval(() => {
-      res.write(`data: ${JSON.stringify({ type: "heartbeat" })}\n\n`);
+      try {
+        res.write(`data: ${JSON.stringify({ type: "heartbeat" })}\n\n`);
+      } catch {
+        clearInterval(heartbeat);
+      }
     }, 20000);
 
     req.on("close", () => {
       clearInterval(heartbeat);
-      clients = clients.filter(c => c !== res);
+      clients = clients.filter((c) => c !== entry);
     });
   });
 
@@ -9119,6 +11629,44 @@ async function startServer() {
     });
   });
 
+  // Silent client runtime error beacon (rate-limited, server-side diagnostics only)
+  const clientErrorTimestamps: number[] = [];
+  app.post("/api/client-error", (req, res) => {
+    try {
+      const now = Date.now();
+      while (clientErrorTimestamps.length > 0 && now - clientErrorTimestamps[0] > 60_000) {
+        clientErrorTimestamps.shift();
+      }
+      if (clientErrorTimestamps.length >= 30) {
+        return res.status(204).end();
+      }
+      clientErrorTimestamps.push(now);
+
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const entry = {
+        at: new Date().toISOString(),
+        type: String(body.type || "error").slice(0, 40),
+        message: String(body.message || "Unknown client error").slice(0, 500),
+        stack: String(body.stack || "").slice(0, 1500),
+        url: String(body.url || "").slice(0, 300),
+        ua: String(req.headers["user-agent"] || "").slice(0, 220),
+      };
+      console.error("[ClientError]", entry.type, entry.message, "|", entry.url);
+      try {
+        const logFile = "/tmp/nexus_client_errors.json";
+        let existing: any[] = [];
+        if (fs.existsSync(logFile)) {
+          const parsed = JSON.parse(fs.readFileSync(logFile, "utf8"));
+          if (Array.isArray(parsed)) existing = parsed;
+        }
+        existing.push(entry);
+        if (existing.length > 50) existing = existing.slice(-50);
+        fs.writeFileSync(logFile, JSON.stringify(existing, null, 2));
+      } catch {}
+    } catch {}
+    return res.status(204).end();
+  });
+
   // Ensure unmapped /api/* routes and API middleware errors always return JSON (never HTML <!DOCTYPE>)
   app.use("/api", (_req, res) => {
     res.status(404).json({ error: "API endpoint not found" });
@@ -9137,8 +11685,37 @@ async function startServer() {
 
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {
+    // In dev/preview mode, serve a self-unregistering cleanup worker on /sw.js and /dev-sw.js
+    // so any browser with a previously cached Service Worker immediately clears caches and stops intercepting dev assets.
+    const devSwKillSwitch = [
+      "self.addEventListener('install', function() { self.skipWaiting(); });",
+      "self.addEventListener('activate', function(event) {",
+      "  event.waitUntil((async function() {",
+      "    try {",
+      "      var keys = await caches.keys();",
+      "      await Promise.all(keys.map(function(k) { return caches.delete(k); }));",
+      "    } catch (e) {}",
+      "    try { await self.registration.unregister(); } catch (e) {}",
+      "    try {",
+      "      var clientsList = await self.clients.matchAll({ type: 'window' });",
+      "      clientsList.forEach(function(client) { client.navigate(client.url); });",
+      "    } catch (e) {}",
+      "  })());",
+      "});",
+    ].join("\n");
+
+    app.get(["/sw.js", "/dev-sw.js"], (_req, res) => {
+      res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+      res.send(devSwKillSwitch);
+    });
+
+    const disableHmr = process.env.DISABLE_HMR === "true" || Boolean(process.env.K_SERVICE);
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: disableHmr ? false : undefined,
+      },
       appType: "spa",
     });
     app.use(vite.middlewares);
@@ -9299,7 +11876,7 @@ async function startServer() {
 
     for (const client of clients) {
       try {
-        client.end();
+        client.res.end();
       } catch {
         // Ignore SSE close errors
       }

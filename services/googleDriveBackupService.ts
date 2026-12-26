@@ -1,6 +1,7 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getAuth,
+  Auth,
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
@@ -12,8 +13,14 @@ import firebaseConfig from '../firebase-applet-config.json';
 
 export const SCOPES = ['https://www.googleapis.com/auth/drive.file'];
 
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-const auth = getAuth(app);
+let cachedDriveAuth: Auth | null = null;
+function getDriveFirebaseAuth(): Auth {
+  if (!cachedDriveAuth) {
+    const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+    cachedDriveAuth = getAuth(app);
+  }
+  return cachedDriveAuth;
+}
 
 // In-memory access token cache ONLY (never persisted to localStorage/sessionStorage)
 let cachedAccessToken: string | null = null;
@@ -64,13 +71,13 @@ export interface DriveBackupFile {
   webViewLink?: string;
 }
 
-function buildGoogleProvider(loginHintEmail?: string): GoogleAuthProvider {
+function buildGoogleProvider(loginHintEmail?: string, forceConsent = false): GoogleAuthProvider {
   const provider = new GoogleAuthProvider();
   for (const scope of SCOPES) {
     provider.addScope(scope);
   }
   const customParams: Record<string, string> = {
-    prompt: 'consent select_account',
+    prompt: forceConsent ? 'consent select_account' : 'select_account',
     include_granted_scopes: 'true',
   };
   if (loginHintEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(loginHintEmail.trim())) {
@@ -82,30 +89,38 @@ function buildGoogleProvider(loginHintEmail?: string): GoogleAuthProvider {
 
 function ensureRedirectResultChecked(): Promise<void> {
   if (!redirectCheckPromise) {
-    redirectCheckPromise = getRedirectResult(auth)
-      .then((result) => {
-        if (!result) return;
-        const credential = GoogleAuthProvider.credentialFromResult(result);
-        if (credential?.accessToken) {
-          cachedFirebaseUser = result.user;
-          cachedAccessToken = credential.accessToken;
-          notifyListeners();
-        }
-      })
-      .catch(() => {
-        // Ignore redirect check errors when not returning from redirect
-      });
+    try {
+      const auth = getDriveFirebaseAuth();
+      redirectCheckPromise = getRedirectResult(auth)
+        .then((result) => {
+          if (!result) return;
+          const credential = GoogleAuthProvider.credentialFromResult(result);
+          if (credential?.accessToken) {
+            cachedFirebaseUser = result.user;
+            cachedAccessToken = credential.accessToken;
+            notifyListeners();
+          }
+        })
+        .catch(() => {
+          // Ignore redirect check errors when not returning from redirect
+        });
+    } catch {
+      redirectCheckPromise = Promise.resolve();
+    }
   }
   return redirectCheckPromise;
 }
 
 export const initGoogleDriveAuth = (
   onAuthSuccess?: (user: FirebaseUser, token: string) => void,
-  onAuthFailure?: () => void
+  onAuthFailure?: () => void,
+  onSessionNeedsReconnect?: (user: FirebaseUser) => void
 ) => {
   const internalListener: AuthListener = (user, token) => {
     if (user && token) {
       onAuthSuccess?.(user, token);
+    } else if (user && !token && onSessionNeedsReconnect) {
+      onSessionNeedsReconnect(user);
     } else {
       onAuthFailure?.();
     }
@@ -114,27 +129,37 @@ export const initGoogleDriveAuth = (
 
   void ensureRedirectResultChecked();
 
-  const unsubscribeFirebase = onAuthStateChanged(auth, (user: FirebaseUser | null) => {
-    if (user) {
-      cachedFirebaseUser = user;
-      if (cachedAccessToken) {
-        onAuthSuccess?.(user, cachedAccessToken);
-      } else if (!isSigningIn) {
-        void ensureRedirectResultChecked().then(() => {
-          if (cachedFirebaseUser && cachedAccessToken) {
-            onAuthSuccess?.(cachedFirebaseUser, cachedAccessToken);
-          } else {
-            cachedAccessToken = null;
-            onAuthFailure?.();
-          }
-        });
+  let unsubscribeFirebase: () => void = () => {};
+  try {
+    const auth = getDriveFirebaseAuth();
+    unsubscribeFirebase = onAuthStateChanged(auth, (user: FirebaseUser | null) => {
+      if (user) {
+        cachedFirebaseUser = user;
+        if (cachedAccessToken) {
+          onAuthSuccess?.(user, cachedAccessToken);
+        } else if (!isSigningIn) {
+          void ensureRedirectResultChecked().then(() => {
+            if (cachedFirebaseUser && cachedAccessToken) {
+              onAuthSuccess?.(cachedFirebaseUser, cachedAccessToken);
+            } else {
+              cachedAccessToken = null;
+              if (onSessionNeedsReconnect) {
+                onSessionNeedsReconnect(user);
+              } else {
+                onAuthFailure?.();
+              }
+            }
+          });
+        }
+      } else {
+        cachedFirebaseUser = null;
+        cachedAccessToken = null;
+        onAuthFailure?.();
       }
-    } else {
-      cachedFirebaseUser = null;
-      cachedAccessToken = null;
-      onAuthFailure?.();
-    }
-  });
+    });
+  } catch {
+    onAuthFailure?.();
+  }
 
   return () => {
     listeners.delete(internalListener);
@@ -143,12 +168,14 @@ export const initGoogleDriveAuth = (
 };
 
 export const googleDriveSignIn = async (
-  loginHintEmail?: string
+  loginHintEmail?: string,
+  options?: { forceConsent?: boolean }
 ): Promise<{ user: FirebaseUser; accessToken: string }> => {
-  const provider = buildGoogleProvider(loginHintEmail);
+  const provider = buildGoogleProvider(loginHintEmail, Boolean(options?.forceConsent));
 
   try {
     isSigningIn = true;
+    const auth = getDriveFirebaseAuth();
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
@@ -163,8 +190,12 @@ export const googleDriveSignIn = async (
   }
 };
 
-export const googleDriveSignInRedirect = async (loginHintEmail?: string): Promise<void> => {
-  const provider = buildGoogleProvider(loginHintEmail);
+export const googleDriveSignInRedirect = async (
+  loginHintEmail?: string,
+  options?: { forceConsent?: boolean }
+): Promise<void> => {
+  const auth = getDriveFirebaseAuth();
+  const provider = buildGoogleProvider(loginHintEmail, Boolean(options?.forceConsent));
   await signInWithRedirect(auth, provider);
 };
 
@@ -221,7 +252,9 @@ export const googleDriveSignOut = async (): Promise<void> => {
   cachedAccessToken = null;
   cachedFirebaseUser = null;
   try {
-    await auth.signOut();
+    await getDriveFirebaseAuth().signOut();
+  } catch {
+    // Ignore sign-out errors if Firebase Auth was not initialized
   } finally {
     notifyListeners();
   }

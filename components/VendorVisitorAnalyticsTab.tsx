@@ -12,6 +12,8 @@ import {
   Search,
   Compass,
   Flag,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -120,6 +122,10 @@ export const VendorVisitorAnalyticsTab: React.FC<VendorVisitorAnalyticsTabProps>
   const [errorMsg, setErrorMsg] = useState('');
   const [showAllTzRegions, setShowAllTzRegions] = useState(false);
   const [tzRegionSearch, setTzRegionSearch] = useState('');
+  const [tzPage, setTzPage] = useState(1);
+  const [tzRowsPerPage, setTzRowsPerPage] = useState(10);
+  const [visitsPage, setVisitsPage] = useState(1);
+  const [visitsRowsPerPage, setVisitsRowsPerPage] = useState(10);
 
   const applyPreset = (preset: DatePreset) => {
     setDatePreset(preset);
@@ -186,6 +192,121 @@ export const VendorVisitorAnalyticsTab: React.FC<VendorVisitorAnalyticsTabProps>
         r.cities.some((c) => c.toLowerCase().includes(q))
     );
   }, [data, showAllTzRegions, tzRegionSearch]);
+
+  const tzTotalPages = Math.max(1, Math.ceil(displayedTzRegions.length / tzRowsPerPage));
+  const safeTzPage = Math.min(tzPage, tzTotalPages);
+  const tzStartIndex = (safeTzPage - 1) * tzRowsPerPage;
+  const paginatedTzRegions = useMemo(
+    () => displayedTzRegions.slice(tzStartIndex, tzStartIndex + tzRowsPerPage),
+    [displayedTzRegions, tzStartIndex, tzRowsPerPage]
+  );
+
+  const recentVisitsList = data?.recentVisits || [];
+  const visitsTotalPages = Math.max(1, Math.ceil(recentVisitsList.length / visitsRowsPerPage));
+  const safeVisitsPage = Math.min(visitsPage, visitsTotalPages);
+  const visitsStartIndex = (safeVisitsPage - 1) * visitsRowsPerPage;
+  const paginatedRecentVisits = useMemo(
+    () => recentVisitsList.slice(visitsStartIndex, visitsStartIndex + visitsRowsPerPage),
+    [recentVisitsList, visitsStartIndex, visitsRowsPerPage]
+  );
+
+  useEffect(() => {
+    setTzPage(1);
+  }, [tzRegionSearch, showAllTzRegions, tzRowsPerPage, startDate, endDate]);
+
+  useEffect(() => {
+    setVisitsPage(1);
+  }, [visitsRowsPerPage, startDate, endDate]);
+
+  const renderPaginationBar = (opts: {
+    totalItems: number;
+    currentPage: number;
+    totalPages: number;
+    rowsPerPage: number;
+    startIndex: number;
+    onPageChange: (page: number) => void;
+    onRowsPerPageChange: (rows: number) => void;
+    accentColor: 'blue' | 'emerald';
+  }) => {
+    if (opts.totalItems === 0) return null;
+    const endItem = Math.min(opts.startIndex + opts.rowsPerPage, opts.totalItems);
+    const activeBtnClass =
+      opts.accentColor === 'emerald'
+        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+        : 'bg-[#007AFF] text-white border-[#007AFF] shadow-xs';
+    const focusRingClass =
+      opts.accentColor === 'emerald' ? 'focus:ring-emerald-500' : 'focus:ring-[#007AFF]';
+
+    const pageNumbers: number[] = [];
+    for (let p = 1; p <= opts.totalPages; p++) {
+      pageNumbers.push(p);
+    }
+
+    return (
+      <div className="pt-4 mt-2 border-t border-gray-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <label className="text-[11px] font-bold text-gray-500 dark:text-gray-400">
+              {isSw ? 'Safu kwa ukurasa:' : 'Rows per page:'}
+            </label>
+            <select
+              value={opts.rowsPerPage}
+              onChange={(e) => opts.onRowsPerPageChange(Number(e.target.value))}
+              className={`px-2.5 py-1.5 bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl text-xs font-bold text-gray-900 dark:text-white outline-none focus:ring-2 ${focusRingClass} cursor-pointer`}
+            >
+              {[10, 20, 30].map((size) => (
+                <option key={size} value={size}>
+                  {size}
+                </option>
+              ))}
+            </select>
+          </div>
+          <span className="text-[11px] font-medium text-gray-500 dark:text-gray-400 tabular-nums">
+            {isSw
+              ? `Inaonyesha ${opts.startIndex + 1}–${endItem} kati ya ${opts.totalItems}`
+              : `Showing ${opts.startIndex + 1}–${endItem} of ${opts.totalItems}`}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            disabled={opts.currentPage <= 1}
+            onClick={() => opts.onPageChange(Math.max(1, opts.currentPage - 1))}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">{isSw ? 'Nyuma' : 'Prev'}</span>
+          </button>
+
+          {pageNumbers.map((p) => (
+            <button
+              key={p}
+              type="button"
+              onClick={() => opts.onPageChange(p)}
+              className={`min-w-[32px] h-8 px-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer tabular-nums ${
+                p === opts.currentPage
+                  ? activeBtnClass
+                  : 'border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-slate-700'
+              }`}
+            >
+              {p}
+            </button>
+          ))}
+
+          <button
+            type="button"
+            disabled={opts.currentPage >= opts.totalPages}
+            onClick={() => opts.onPageChange(Math.min(opts.totalPages, opts.currentPage + 1))}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+          >
+            <span className="hidden sm:inline">{isSw ? 'Mbele' : 'Next'}</span>
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+    );
+  };
 
   const continentChartData = useMemo(() => {
     if (!data) return [];
@@ -573,62 +694,74 @@ export const VendorVisitorAnalyticsTab: React.FC<VendorVisitorAnalyticsTabProps>
 
         {/* Regions Grid */}
         {displayedTzRegions.length > 0 ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {displayedTzRegions.map((reg, index) => (
-              <div
-                key={reg.region}
-                className={`p-4 rounded-2xl border transition-all ${
-                  reg.visits > 0
-                    ? 'bg-white dark:bg-slate-800/70 border-emerald-200 dark:border-emerald-900/60 shadow-xs'
-                    : 'bg-gray-50/70 dark:bg-slate-800/30 border-gray-100 dark:border-slate-800 opacity-70'
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className={`w-6 h-6 rounded-lg text-[11px] font-black flex items-center justify-center shrink-0 ${
-                        reg.visits > 0
-                          ? 'bg-emerald-600 text-white'
-                          : 'bg-gray-200 dark:bg-slate-700 text-gray-500'
-                      }`}
-                    >
-                      {index + 1}
-                    </span>
-                    <div className="min-w-0">
-                      <div className="text-xs font-extrabold text-gray-900 dark:text-white truncate">
-                        {reg.region}
-                      </div>
-                      {reg.cities.length > 0 && (
-                        <div className="text-[10px] text-gray-400 truncate">
-                          {reg.cities.join(', ')}
+          <>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {paginatedTzRegions.map((reg, index) => (
+                <div
+                  key={reg.region}
+                  className={`p-4 rounded-2xl border transition-all ${
+                    reg.visits > 0
+                      ? 'bg-white dark:bg-slate-800/70 border-emerald-200 dark:border-emerald-900/60 shadow-xs'
+                      : 'bg-gray-50/70 dark:bg-slate-800/30 border-gray-100 dark:border-slate-800 opacity-70'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`w-6 h-6 rounded-lg text-[11px] font-black flex items-center justify-center shrink-0 ${
+                          reg.visits > 0
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-gray-200 dark:bg-slate-700 text-gray-500'
+                        }`}
+                      >
+                        {tzStartIndex + index + 1}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold text-gray-900 dark:text-white truncate">
+                          {reg.region}
                         </div>
-                      )}
+                        {reg.cities.length > 0 && (
+                          <div className="text-[10px] text-gray-400 truncate">
+                            {reg.cities.join(', ')}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div className="text-sm font-black text-emerald-700 dark:text-emerald-400">
+                        {reg.visits.toLocaleString()}
+                      </div>
+                      <div className="text-[10px] text-gray-400">{reg.percentage}%</div>
                     </div>
                   </div>
-                  <div className="text-right shrink-0">
-                    <div className="text-sm font-black text-emerald-700 dark:text-emerald-400">
-                      {reg.visits.toLocaleString()}
-                    </div>
-                    <div className="text-[10px] text-gray-400">{reg.percentage}%</div>
+
+                  <div className="mt-2.5 w-full h-1.5 bg-gray-100 dark:bg-slate-700 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-500 rounded-full"
+                      style={{ width: `${Math.min(100, Math.max(reg.visits > 0 ? 5 : 0, reg.percentage))}%` }}
+                    />
+                  </div>
+
+                  <div className="mt-1.5 flex items-center justify-between text-[10px] text-gray-500">
+                    <span>
+                      {isSw ? 'Wageni tofauti:' : 'Unique:'} <strong>{reg.uniqueVisitors}</strong>
+                    </span>
+                    <span>{reg.visits > 0 ? (isSw ? 'Hai' : 'Active') : isSw ? 'Hakuna ziara' : 'No visits'}</span>
                   </div>
                 </div>
-
-                <div className="mt-2.5 w-full h-1.5 bg-gray-100 dark:bg-slate-700 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-emerald-500 rounded-full"
-                    style={{ width: `${Math.min(100, Math.max(reg.visits > 0 ? 5 : 0, reg.percentage))}%` }}
-                  />
-                </div>
-
-                <div className="mt-1.5 flex items-center justify-between text-[10px] text-gray-500">
-                  <span>
-                    {isSw ? 'Wageni tofauti:' : 'Unique:'} <strong>{reg.uniqueVisitors}</strong>
-                  </span>
-                  <span>{reg.visits > 0 ? (isSw ? 'Hai' : 'Active') : isSw ? 'Hakuna ziara' : 'No visits'}</span>
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+            {renderPaginationBar({
+              totalItems: displayedTzRegions.length,
+              currentPage: safeTzPage,
+              totalPages: tzTotalPages,
+              rowsPerPage: tzRowsPerPage,
+              startIndex: tzStartIndex,
+              onPageChange: setTzPage,
+              onRowsPerPageChange: setTzRowsPerPage,
+              accentColor: 'emerald',
+            })}
+          </>
         ) : (
           <div className="py-10 text-center text-xs text-gray-400">
             {isSw
@@ -705,7 +838,7 @@ export const VendorVisitorAnalyticsTab: React.FC<VendorVisitorAnalyticsTabProps>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100 dark:divide-slate-800 font-medium">
-              {(data?.recentVisits || []).map((v) => (
+              {paginatedRecentVisits.map((v) => (
                 <tr key={v.id} className="hover:bg-gray-50/80 dark:hover:bg-slate-800/40">
                   <td className="py-3 px-4 text-gray-500 whitespace-nowrap">
                     {new Date(v.visitedAt).toLocaleString()}
@@ -749,6 +882,17 @@ export const VendorVisitorAnalyticsTab: React.FC<VendorVisitorAnalyticsTabProps>
             </tbody>
           </table>
         </div>
+
+        {renderPaginationBar({
+          totalItems: recentVisitsList.length,
+          currentPage: safeVisitsPage,
+          totalPages: visitsTotalPages,
+          rowsPerPage: visitsRowsPerPage,
+          startIndex: visitsStartIndex,
+          onPageChange: setVisitsPage,
+          onRowsPerPageChange: setVisitsRowsPerPage,
+          accentColor: 'blue',
+        })}
       </div>
     </div>
   );

@@ -229,6 +229,7 @@ export type BusinessType = 'RETAIL' | 'RESTAURANT' | 'PHARMACY' | 'STATIONERY' |
 
 export interface Branch {
   id: string;
+  tenantId?: string; // Multi-tenant owner isolation stamp
   name: string; // Jina la Tawi (e.g. "Kariakoo - Tawi Kuu", "Sinza Makaburini")
   code: string; // Code ya Tawi (e.g. "BR-01", "BR-02")
   phone: string; // Namba ya Simu ya Tawi
@@ -778,3 +779,112 @@ export interface BranchTransfer {
   businessType?: BusinessType;
   tenantId?: string;
 }
+
+export type SmsProviderType = 'NEXTSMS' | 'BEEM' | 'AFRICASTALKING' | 'CUSTOM_HTTP';
+
+export interface SmsPackage {
+  id: string;
+  name: string;
+  description?: string;
+  credits: number;
+  priceTZS: number;
+  active: boolean;
+  popular?: boolean;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export type SmsTransactionType =
+  | 'POOL_TOPUP'
+  | 'PACKAGE_PURCHASE'
+  | 'MANUAL_ALLOCATION'
+  | 'MANUAL_DEDUCTION'
+  | 'SMS_SENT'
+  | 'SMS_REFUND';
+
+export interface SmsTransaction {
+  id: string;
+  type: SmsTransactionType;
+  tenantId?: string;
+  businessName?: string;
+  ownerName?: string;
+  creditsDelta: number;
+  balanceAfter?: number;
+  poolBalanceAfter?: number;
+  amountTZS?: number;
+  packageId?: string;
+  packageName?: string;
+  paymentReference?: string;
+  recipientCount?: number;
+  segmentsPerMessage?: number;
+  messagePreview?: string;
+  note?: string;
+  createdBy?: string;
+  createdAt: string;
+}
+
+export interface VendorSmsConfigPublic {
+  enabled: boolean;
+  provider: SmsProviderType;
+  senderId: string;
+  username: string;
+  customUrl: string;
+  hasApiKey: boolean;
+  hasApiSecret: boolean;
+  isConfigured: boolean;
+  configuredViaEnv: boolean;
+  masterPoolBalance: number;
+  totalPurchasedFromAggregator: number;
+  totalAllocatedToUsers: number;
+  totalSentViaPool: number;
+  updatedAt?: string;
+}
+
+export interface VendorSmsTenantRow {
+  tenantId: string;
+  businessName: string;
+  ownerName: string;
+  username: string;
+  email: string;
+  phone: string;
+  businessType: BusinessType;
+  smsBalance: number;
+  totalPurchasedCredits: number;
+  totalSentCredits: number;
+  lastActivityAt?: string;
+}
+
+export interface VendorSmsOverviewResponse {
+  config: VendorSmsConfigPublic;
+  packages: SmsPackage[];
+  tenants: VendorSmsTenantRow[];
+  transactions: SmsTransaction[];
+  dalipayConfigured: boolean;
+}
+
+export interface TenantSmsPendingOrder {
+  reference: string;
+  packageId: string;
+  packageName: string;
+  credits: number;
+  amountTZS: number;
+  phone: string;
+  provider: string;
+  status: 'PENDING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
+  failureReason?: string | null;
+  createdAt: string;
+  completedAt?: string;
+}
+
+export interface TenantSmsWalletResponse {
+  balance: number;
+  platformSmsReady: boolean;
+  dalipayConfigured: boolean;
+  senderId: string;
+  providerLabel: string;
+  masterPoolAvailable: number;
+  packages: SmsPackage[];
+  transactions: SmsTransaction[];
+  pendingOrders: TenantSmsPendingOrder[];
+}
+
